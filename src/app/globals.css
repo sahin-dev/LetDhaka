@@ -1,0 +1,174 @@
+@import "tailwindcss";
+
+/*
+ * Design tokens.
+ * Warm paper background, near-black warm ink, one deep forest-green accent.
+ * Amber is reserved for "needs attention", red for errors. Radii stay small and consistent.
+ */
+@theme {
+  --font-sans: var(--font-geist), var(--font-hind), ui-sans-serif, system-ui, sans-serif;
+  --font-serif: var(--font-newsreader), ui-serif, Georgia, serif;
+  --font-mono: var(--font-geist-mono), ui-monospace, SFMono-Regular, monospace;
+  --font-bangla: var(--font-hind), ui-sans-serif, system-ui, sans-serif;
+
+  --color-brand-50: #f0f6f2;
+  --color-brand-100: #dcebe1;
+  --color-brand-200: #b8d7c3;
+  --color-brand-300: #8bbd9f;
+  --color-brand-400: #5a9e7a;
+  --color-brand-500: #3b825e;
+  --color-brand-600: #2b6a4b;
+  --color-brand-700: #22573e;
+  --color-brand-800: #1d4733;
+  --color-brand-900: #183b2b;
+  --color-brand-950: #0c2118;
+
+  --color-ink-50: #f8f7f4;
+  --color-ink-100: #f0eee9;
+  --color-ink-200: #e4e1da;
+  --color-ink-300: #cfcbc2;
+  --color-ink-400: #a29d93;
+  --color-ink-500: #736e65;
+  --color-ink-600: #5d5951;
+  --color-ink-700: #46433d;
+  --color-ink-800: #2e2c28;
+  --color-ink-900: #1c1b18;
+  --color-ink-950: #11100e;
+
+  --radius-lg: 0.5rem;
+  --radius-xl: 0.625rem;
+  --radius-2xl: 0.75rem;
+  --radius-3xl: 1rem;
+
+  --shadow-xs: 0 1px 1px rgb(28 27 24 / 0.04);
+  --shadow-card: 0 1px 2px rgb(28 27 24 / 0.04);
+  --shadow-lift: 0 1px 2px rgb(28 27 24 / 0.06), 0 12px 32px -12px rgb(28 27 24 / 0.22);
+
+  --animate-fade-in: fade-in 0.18s ease-out both;
+  @keyframes fade-in {
+    from {
+      opacity: 0;
+      transform: translateY(2px);
+    }
+    to {
+      opacity: 1;
+      transform: none;
+    }
+  }
+}
+
+@layer base {
+  html {
+    -webkit-tap-highlight-color: transparent;
+    text-rendering: optimizeLegibility;
+  }
+  body {
+    @apply bg-ink-50 font-sans text-ink-900 antialiased;
+    font-feature-settings: "ss01", "cv11";
+  }
+  h1,
+  h2,
+  h3 {
+    text-wrap: balance;
+  }
+  p {
+    text-wrap: pretty;
+  }
+  ::selection {
+    @apply bg-brand-200 text-brand-950;
+  }
+  :focus-visible {
+    @apply outline-2 outline-offset-2 outline-brand-600;
+  }
+}
+
+@layer components {
+  .container-page {
+    @apply mx-auto w-full max-w-7xl px-4 sm:px-6 lg:px-8;
+  }
+  .card {
+    @apply rounded-xl border border-ink-200 bg-white shadow-card;
+  }
+  .label {
+    @apply mb-1.5 block text-[13px] font-medium text-ink-700;
+  }
+  .hint {
+    @apply mt-1.5 text-xs text-ink-500;
+  }
+  .eyebrow {
+    @apply text-[11px] font-semibold uppercase tracking-[0.14em] text-ink-500;
+  }
+  .num {
+    font-variant-numeric: tabular-nums;
+  }
+  .input {
+    @apply h-11 w-full rounded-lg border border-ink-300/80 bg-white px-3.5 text-[15px] text-ink-900 transition placeholder:text-ink-400 hover:border-ink-400 focus:border-brand-600 focus:ring-3 focus:ring-brand-600/15 focus:outline-none disabled:bg-ink-50 disabled:text-ink-500;
+  }
+  textarea.input {
+    @apply h-auto py-2.5 leading-relaxed;
+  }
+  select.input {
+    @apply pr-9;
+  }
+  .chip {
+    @apply inline-flex cursor-pointer select-none items-center gap-1.5 rounded-full border border-ink-200 bg-white px-3.5 py-2 text-sm font-medium text-ink-700 transition hover:border-ink-400;
+  }
+  .chip[data-active="true"] {
+    @apply border-ink-900 bg-ink-900 text-white;
+  }
+  .link {
+    @apply font-medium text-brand-700 underline decoration-brand-700/30 underline-offset-[3px] transition hover:decoration-brand-700;
+  }
+  /* Definition rows: label left, value right, hairline between */
+  .kv {
+    @apply flex items-baseline justify-between gap-4 border-b border-ink-100 py-2.5 text-sm last:border-0;
+  }
+  .kv > dt {
+    @apply text-ink-500;
+  }
+  .kv > dd {
+    @apply text-right font-medium text-ink-900;
+  }
+}
+
+/* Leaflet price pins */
+.price-pin {
+  background: transparent;
+  border: 0;
+}
+.price-pin > div {
+  transform: translate(-50%, -100%);
+  display: inline-block;
+  white-space: nowrap;
+  border-radius: 6px;
+  background: #fff;
+  color: var(--color-ink-900);
+  font: 600 12px/1.15 var(--font-geist), var(--font-hind), system-ui, sans-serif;
+  font-variant-numeric: tabular-nums;
+  padding: 5px 8px;
+  box-shadow: 0 1px 2px rgb(0 0 0 / 0.12), 0 4px 10px rgb(0 0 0 / 0.12);
+  border: 1px solid rgb(0 0 0 / 0.08);
+  transition: transform 0.12s ease;
+}
+.price-pin.active > div,
+.price-pin > div:hover {
+  background: var(--color-ink-900);
+  color: #fff;
+  transform: translate(-50%, -100%) scale(1.06);
+}
+.leaflet-container {
+  font-family: var(--font-geist), system-ui, sans-serif;
+  z-index: 0;
+}
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+.no-scrollbar {
+  scrollbar-width: none;
+}
+
+@media print {
+  body {
+    background: #fff;
+  }
+}
