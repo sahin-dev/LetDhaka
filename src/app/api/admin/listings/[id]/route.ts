@@ -2,7 +2,8 @@ import { z } from "zod";
 import { authedAdmin, logAdmin } from "@/lib/admin";
 import { assertId, fail, handler, parseBody } from "@/lib/api";
 import { goLive, notifySavedSearches } from "@/lib/listings";
-import { Listing, Notification, User } from "@/lib/models";
+import { Listing, Mandate, Notification, User } from "@/lib/models";
+import { managerMode, managerOf } from "@/lib/roles-on-record";
 
 const Body = z.object({
   action: z.enum(["approve", "reject", "pause", "takedown", "reinstate"]),
@@ -39,8 +40,10 @@ export const POST = handler(async (req, ctx: RouteContext<"/api/admin/listings/[
   if (["reject", "pause", "takedown"].includes(action) && note.length < 3) fail(400, "Give the owner a reason. It is shown to them.");
   if (action === "reinstate" && l.moderation?.hold !== "admin") fail(409, "Only listings that ToLet Dhaka took down can be reinstated here. The owner can resume their own paused listings.");
   if (action === "reinstate" || action === "approve") {
-    const owner = await User.findById(l.owner).select("status").lean();
-    if (owner?.status === "suspended") fail(409, "The owner's account is suspended. Restore the account first.");
+    if (await User.exists({ _id: { $in: [l.owner, l.agent].filter(Boolean) }, status: "suspended" })) {
+      fail(409, "An account on this listing is suspended. Restore it first.");
+    }
+    if (l.agent && !(await Mandate.exists({ listing: l._id, agent: l.agent, status: "active" }))) fail(409, "The owner has not confirmed this arrangement.");
   }
 
   l.moderation.reviewedBy = admin._id;
@@ -58,14 +61,14 @@ export const POST = handler(async (req, ctx: RouteContext<"/api/admin/listings/[
 
   const live = action === "approve" || action === "reinstate";
   await Notification.create({
-    user: l.owner,
-    audience: "landlord",
+    user: managerOf(l),
+    audience: managerMode(l),
     kind: OWNER_MESSAGE[action].kind,
     title: OWNER_MESSAGE[action].title,
     body: live ? l.title : `${l.title}: ${note}. Edit the listing to send it for review again.`,
-    link: live ? `/listings/${l._id}` : `/dashboard/listings/${l._id}/edit`,
+    link: live ? `/listings/${l._id}` : `${l.agent ? "/agent" : "/dashboard"}/listings/${l._id}/edit`,
   });
-  if (action === "approve") await notifySavedSearches(l._id, l.owner);
-  await logAdmin(admin, `listing.${action}`, { type: "listing", id: l._id, subject: l.owner, label: l.title }, note);
+  if (action === "approve") await notifySavedSearches(l._id, managerOf(l));
+  await logAdmin(admin, `listing.${action}`, { type: "listing", id: l._id, subject: managerOf(l), label: l.title }, note);
   return { ok: true, status: l.status };
 });

@@ -13,7 +13,11 @@ import { formatBDT, formatLongDate, formatPhone, normalizePhone } from "@/lib/fo
 
 type Props = {
   id: string;
-  role: "landlord" | "tenant";
+  role: "landlord" | "tenant" | "agent";
+  /** Prepares, edits and sends the text: the agent where there is one, otherwise the owner. */
+  manages: boolean;
+  agentCharge: { name: string; phone: string; rate: string; payer: string; amount: number; tenant: number; owner: number } | null;
+  settlementId: string | null;
   number: string;
   status: AgreementStatus;
   statusLabel: string;
@@ -58,12 +62,14 @@ export function AgreementView(p: Props) {
   const [busy, setBusy] = useState(false);
   const [dialog, setDialog] = useState<null | "sign" | "changes" | "cancel">(null);
 
+  const preparer = p.agentCharge ? "agent" : "owner";
+
   const run = async (action: string, note = "") => {
     setBusy(true);
     try {
       await call(`/api/agreements/${p.id}/action`, { action, note });
       toast.success(
-        { send: "Sent to the tenant", withdraw: "Withdrawn. You can edit it now.", accept: "Accepted. The text is now locked for signing.", request_changes: "Sent to the owner", cancel: "Agreement cancelled" }[action] ?? "Done",
+        { send: "Sent to the tenant", withdraw: "Withdrawn. You can edit it now.", accept: "Accepted. The text is now locked for signing.", request_changes: `Sent to the ${preparer}`, cancel: "Agreement cancelled" }[action] ?? "Done",
       );
       setDialog(null);
       router.refresh();
@@ -76,7 +82,8 @@ export function AgreementView(p: Props) {
 
   const mine = p.signatures.find((s) => s.party === p.role);
   const stepIndex = STEPS.findIndex((s) => s.key.includes(p.status));
-  const editable = p.role === "landlord" && ["draft", "changes_requested"].includes(p.status);
+  const editable = p.manages && ["draft", "changes_requested"].includes(p.status);
+  const signedBy = (party: "landlord" | "tenant") => (p.signatures.some((s) => s.party === party) ? "signed" : "not signed yet");
 
   return (
     <div className="container-page py-8">
@@ -131,20 +138,20 @@ export function AgreementView(p: Props) {
       <div className="mt-8 grid gap-8 lg:grid-cols-[minmax(0,1fr)_360px] print:block">
         <div className="min-w-0">
           {editing && editable ? (
-            <Editor id={p.id} initial={p.terms} onDone={() => setEditing(false)} />
+            <Editor id={p.id} initial={p.terms} agented={!!p.agentCharge} onDone={() => setEditing(false)} />
           ) : (
             <Document p={p} />
           )}
         </div>
 
         <aside className="space-y-4 print:hidden lg:sticky lg:top-24 lg:self-start">
-          {p.role === "landlord" && p.status === "draft" && <TenantPicker id={p.id} candidates={p.candidates} hasTenant={p.hasTenant} tenantName={p.terms.tenantName} />}
+          {p.manages && p.status === "draft" && <TenantPicker id={p.id} candidates={p.candidates} hasTenant={p.hasTenant} tenantName={p.terms.tenantName} />}
 
           {/* What to do next */}
           <div className="card space-y-3 p-5">
             <div className="eyebrow">Next step</div>
             {p.status === "changes_requested" && p.changeRequest && (
-              <Notice tone="amber" title={p.role === "landlord" ? "The tenant asked for changes" : "You asked for changes"}>
+              <Notice tone="amber" title={p.role === "tenant" ? "You asked for changes" : "The tenant asked for changes"}>
                 {p.changeRequest.note}
               </Notice>
             )}
@@ -164,7 +171,12 @@ export function AgreementView(p: Props) {
             )}
             {editable && editing && <p className="text-sm text-ink-600">Save your changes, then send the agreement to the tenant.</p>}
 
-            {p.status === "sent" && p.role === "landlord" && (
+            {!p.manages && p.role === "landlord" && p.status === "sent" && (
+              <p className="text-sm leading-relaxed text-ink-600">Your agent sent this to the tenant. Read it now; you sign after the tenant accepts.</p>
+            )}
+            {!p.manages && p.role === "landlord" && p.status === "changes_requested" && <p className="text-sm text-ink-600">Your agent is revising it.</p>}
+
+            {p.status === "sent" && p.manages && (
               <>
                 <p className="text-sm text-ink-600">Waiting for the tenant to accept or ask for changes.</p>
                 <Button variant="secondary" className="w-full" onClick={() => run("withdraw")} disabled={busy}>
@@ -186,7 +198,13 @@ export function AgreementView(p: Props) {
               </>
             )}
 
+            {p.status === "signing" && p.role === "agent" && (
+              <p className="text-sm leading-relaxed text-ink-600">
+                The text is locked. Owner: {signedBy("landlord")}. Tenant: {signedBy("tenant")}. Only they can sign it.
+              </p>
+            )}
             {p.status === "signing" &&
+              p.role !== "agent" &&
               (mine ? (
                 <p className="flex items-start gap-2 text-sm text-ink-700">
                   <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-brand-700" /> You signed. Waiting for the {p.role === "landlord" ? "tenant" : "owner"} to sign.
@@ -209,7 +227,12 @@ export function AgreementView(p: Props) {
                     {p.tenancy?.status === "ended" ? " (this tenancy has now ended)" : p.tenancy?.status === "notice" ? " and notice has been given" : ""} and no longer appears in search.
                   </span>
                 </p>
-                {p.tenancy && (
+                {p.settlementId && (
+                  <ButtonLink href={`/settlements/${p.settlementId}`} variant={p.role === "agent" ? "primary" : "secondary"} className="w-full">
+                    Agent’s charge and receipts
+                  </ButtonLink>
+                )}
+                {p.tenancy && p.role !== "agent" && (
                   <ButtonLink href={p.role === "tenant" ? "/my-home" : "/dashboard#tenancies"} className="w-full">
                     {p.role === "tenant" ? "Go to My home" : "Manage the tenancy"}
                   </ButtonLink>
@@ -230,14 +253,14 @@ export function AgreementView(p: Props) {
 
           {p.party && (
             <div>
-              <div className="eyebrow mb-2">{p.role === "landlord" ? "Your tenant" : "Your landlord"}</div>
+              <div className="eyebrow mb-2">{p.role === "tenant" ? "Your landlord" : p.role === "agent" ? "Tenant" : "Your tenant"}</div>
               {p.party}
             </div>
           )}
 
           <Integrity p={p} />
 
-          {p.review && <ReviewBox agreementId={p.id} role={p.role} review={p.review} />}
+          {p.review && p.role !== "agent" && <ReviewBox agreementId={p.id} role={p.role} review={p.review} />}
 
           <div className="card p-5">
             <div className="eyebrow">History</div>
@@ -260,13 +283,13 @@ export function AgreementView(p: Props) {
         </aside>
       </div>
 
-      {dialog === "sign" && <SignDialog id={p.id} expectedName={p.role === "landlord" ? p.terms.landlordName : p.terms.tenantName} onClose={() => setDialog(null)} />}
+      {dialog === "sign" && p.role !== "agent" && <SignDialog id={p.id} expectedName={p.role === "landlord" ? p.terms.landlordName : p.terms.tenantName} onClose={() => setDialog(null)} />}
       {dialog === "changes" && (
         <NoteDialog
           title="Ask for changes"
-          label="What should the owner change?"
+          label={`What should the ${preparer} change?`}
           placeholder="e.g. Please make the notice period 1 month and add that the deposit is returned within 15 days."
-          cta="Send to owner"
+          cta={`Send to the ${preparer}`}
           busy={busy}
           onClose={() => setDialog(null)}
           onSubmit={(n) => run("request_changes", n)}
@@ -303,7 +326,8 @@ function Document({ p }: { p: Props }) {
 
       <section className="mt-6">
         <p>
-          This agreement is made between <b>{t.landlordName || "—"}</b> (phone {t.landlordPhone || "—"}), the <b>Landlord</b>, and{" "}
+          This agreement is made between <b>{t.landlordName || "—"}</b>
+          {p.agentCharge ? "" : ` (phone ${t.landlordPhone || "—"})`}, the <b>Landlord</b>, and{" "}
           {t.tenantName ? <b>{t.tenantName}</b> : <span className="rounded bg-amber-100 px-1 font-sans text-sm text-amber-900">tenant not chosen yet</span>} (phone {t.tenantPhone || "—"}), the{" "}
           <b>Tenant</b>, for the premises described below.
         </p>
@@ -347,6 +371,18 @@ function Document({ p }: { p: Props }) {
         </Sec>
       )}
 
+      {p.agentCharge && (
+        <section className="mt-6 break-inside-avoid rounded-md border border-ink-300 p-4">
+          <h3 className="mb-2 font-sans text-[13px] font-semibold uppercase tracking-[0.08em] text-ink-900">Agent and charge</h3>
+          <p>
+            <b>{p.agentCharge.name}</b>
+            {p.agentCharge.phone ? ` (phone ${p.agentCharge.phone})` : ""} manages this letting for the Landlord and is not a party to the tenancy. The agent’s charge is{" "}
+            <b>{formatBDT(p.agentCharge.amount)}</b> ({p.agentCharge.rate}, {p.agentCharge.payer}): Tenant {formatBDT(p.agentCharge.tenant)}, Landlord{" "}
+            {formatBDT(p.agentCharge.owner)}. It becomes due only when both parties have signed.
+          </p>
+        </section>
+      )}
+
       <section className="mt-12 grid gap-8 border-t border-ink-900 pt-6 sm:grid-cols-2">
         {(["landlord", "tenant"] as const).map((party) => {
           const s = sig(party);
@@ -359,7 +395,7 @@ function Document({ p }: { p: Props }) {
                   <div className="mt-1 font-sans text-xs leading-relaxed text-ink-500">
                     Signed electronically {new Date(s.signedAt).toLocaleString("en-GB", { timeZone: "Asia/Dhaka", dateStyle: "medium", timeStyle: "short" })} (Dhaka)
                     <br />
-                    Identity confirmed by one-time code to {formatPhone(s.phone)}
+                    Identity confirmed by one-time code to {s.phone ? formatPhone(s.phone) : "the owner’s own number"}
                   </div>
                 </div>
               ) : (
@@ -450,7 +486,7 @@ function Integrity({ p }: { p: Props }) {
 
 /* ---------------- Editor (owner, before sending) ---------------- */
 
-function Editor({ id, initial, onDone }: { id: string; initial: AgreementTerms; onDone: () => void }) {
+function Editor({ id, initial, agented, onDone }: { id: string; initial: AgreementTerms; agented: boolean; onDone: () => void }) {
   const router = useRouter();
   const [t, setT] = useState(initial);
   const [busy, setBusy] = useState(false);
@@ -478,9 +514,11 @@ function Editor({ id, initial, onDone }: { id: string; initial: AgreementTerms; 
         <Field label="Landlord’s full name">
           <input className="input" value={t.landlordName} onChange={(e) => set("landlordName", e.target.value)} maxLength={80} />
         </Field>
-        <Field label="Landlord’s phone">
-          <input className="input" value={t.landlordPhone} onChange={(e) => set("landlordPhone", e.target.value)} maxLength={20} />
-        </Field>
+        {!agented && (
+          <Field label="Landlord’s phone">
+            <input className="input" value={t.landlordPhone} onChange={(e) => set("landlordPhone", e.target.value)} maxLength={20} />
+          </Field>
+        )}
         <Field label="Tenant’s full name">
           <input className="input" value={t.tenantName} onChange={(e) => set("tenantName", e.target.value)} maxLength={80} />
         </Field>

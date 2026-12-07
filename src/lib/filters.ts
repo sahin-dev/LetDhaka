@@ -14,6 +14,9 @@ import {
 /* Search filters <-> URL                                              */
 /* ------------------------------------------------------------------ */
 
+export const MIN_RADIUS_KM = 0.3;
+export const MAX_RADIUS_KM = 15;
+
 export type SortKey = "recommended" | "newest" | "price_asc" | "price_desc" | "nearest";
 
 export type SearchFilters = {
@@ -65,7 +68,7 @@ export function parseFilters(sp: RawParams | URLSearchParams): SearchFilters {
     ownerOnly: get("ownerOnly") === "1" || undefined,
     pets: get("pets") === "1" || undefined,
     availableBy: /^\d{4}-\d{2}$/.test(get("availableBy") ?? "") ? get("availableBy") : undefined,
-    near: lat !== undefined && lng !== undefined ? { lat, lng, km: Math.min(num(get("km")) ?? 3, 15) } : undefined,
+    near: lat !== undefined && lng !== undefined ? { lat, lng, km: Math.min(Math.max(num(get("km")) ?? 3, MIN_RADIUS_KM), MAX_RADIUS_KM) } : undefined,
     sort: sort && ["recommended", "newest", "price_asc", "price_desc", "nearest"].includes(sort) ? sort : "recommended",
     page: Math.max(1, Math.floor(num(get("page")) ?? 1)),
   };
@@ -92,7 +95,7 @@ export function filtersToQuery(f: Partial<SearchFilters>): string {
   if (f.near) {
     p.set("lat", f.near.lat.toFixed(5));
     p.set("lng", f.near.lng.toFixed(5));
-    p.set("km", String(f.near.km));
+    p.set("km", String(Math.round(f.near.km * 10) / 10));
   }
   if (f.sort && f.sort !== "recommended") p.set("sort", f.sort);
   if (f.page && f.page > 1) p.set("page", String(f.page));

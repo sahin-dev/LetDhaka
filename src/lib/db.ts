@@ -7,6 +7,7 @@ type Cache = {
   seed: Promise<unknown> | null;
   trustSeed?: Promise<unknown> | null;
   lifecycleDemo?: Promise<unknown> | null;
+  agentDemo?: Promise<unknown> | null;
   rentReceiptsDemo?: Promise<unknown> | null;
   migrations?: Promise<unknown> | null;
 };
@@ -39,7 +40,10 @@ export async function connectDB() {
 
   // One-off data migrations, once per process. A failure is logged and retried on the next request.
   cache.migrations ??= import("./migrations")
-    .then((m) => m.backfillNotificationAudience())
+    .then(async (m) => {
+      await m.backfillNotificationAudience();
+      await m.migrateForAgents();
+    })
     .catch((err) => {
       console.error("[migrations] failed", err);
       cache.migrations = null;
@@ -69,6 +73,13 @@ export async function connectDB() {
           cache.rentReceiptsDemo = null;
         });
       await cache.rentReceiptsDemo;
+      cache.agentDemo ??= import("./seed")
+        .then((m) => m.seedAgentDemo())
+        .catch((err) => {
+          console.error("[seed] agent demo failed", err);
+          cache.agentDemo = null;
+        });
+      await cache.agentDemo;
     }
   }
   return cache.conn;

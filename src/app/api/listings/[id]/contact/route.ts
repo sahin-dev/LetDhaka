@@ -1,7 +1,10 @@
 import { z } from "zod";
 import { assertId, authedAs, fail, handler, parseBody } from "@/lib/api";
-import { ELIGIBILITY_KEYS, SCAM_PATTERNS } from "@/lib/constants";
+import { ELIGIBILITY_KEYS } from "@/lib/constants";
+import { ensureConversation } from "@/lib/conversations";
+import { flagMessage } from "@/lib/message-flags";
 import { Conversation, Listing, Message, Notification, User } from "@/lib/models";
+import { managerMode, managerOf, sameId } from "@/lib/roles-on-record";
 
 const Body = z.object({
   message: z.string().trim().min(2, "Write a short message").max(2000),
@@ -12,49 +15,36 @@ const Body = z.object({
   name: z.string().trim().min(2).max(60).optional(),
 });
 
-/** Starts (or continues) a lead conversation with the landlord. */
+/** Starts (or continues) a lead conversation with whoever handles the listing: the agent if there is one. */
 export const POST = handler(async (req, ctx: RouteContext<"/api/listings/[id]/contact">) => {
   const { id } = await ctx.params;
   const user = await authedAs("tenant");
   const body = await parseBody(req, Body);
   const listing = await Listing.findById(assertId(id));
   if (!listing || listing.status !== "live") fail(404, "This listing is no longer available.");
-  if (String(listing!.owner) === String(user._id)) fail(400, "This is your own listing.");
+  const l = listing!;
+  if (sameId(l.owner, user._id) || sameId(l.agent, user._id)) fail(400, "This is your own listing.");
   if (body.name && !user.name) await User.updateOne({ _id: user._id }, { $set: { name: body.name } });
 
-  let convo = await Conversation.findOne({ listing: id, tenant: user._id });
-  const isNew = !convo;
-  if (!convo) {
-    convo = await Conversation.create({
-      listing: id,
-      tenant: user._id,
-      landlord: listing!.owner,
-      leadForm: {
-        householdType: body.householdType ?? "",
-        members: body.members ?? null,
-        occupation: body.occupation ?? "",
-        moveIn: body.moveIn ? new Date(`${body.moveIn}-01T00:00:00Z`) : null,
-      },
-    });
-    await Listing.updateOne({ _id: id }, { $inc: { "stats.leads": 1 } });
-  }
-
-  await Message.create({
-    conversation: convo._id,
-    sender: user._id,
-    body: body.message,
-    flagged: SCAM_PATTERNS.some((r) => r.test(body.message)),
+  const isNew = !(await Conversation.exists({ listing: l._id, tenant: user._id, agent: l.agent ?? null }));
+  const convo = await ensureConversation(l, user._id, {
+    householdType: body.householdType ?? "",
+    members: body.members ?? null,
+    occupation: body.occupation ?? "",
+    moveIn: body.moveIn ? new Date(`${body.moveIn}-01T00:00:00Z`) : null,
   });
+
+  await Message.create({ conversation: convo._id, sender: user._id, body: body.message, ...flagMessage(body.message, !!l.agent) });
   convo.lastMessage = body.message;
   convo.lastMessageAt = new Date();
   convo.unreadLandlord += 1;
   await convo.save();
 
   await Notification.create({
-    user: listing!.owner,
-    audience: "landlord",
+    user: managerOf(l),
+    audience: managerMode(l),
     kind: isNew ? "lead" : "message",
-    title: isNew ? `New enquiry for “${listing!.title}”` : `New message from ${user.name || "a tenant"}`,
+    title: isNew ? `New enquiry for “${l.title}”` : `New message from ${user.name || "a tenant"}`,
     body: body.message.slice(0, 140),
     link: `/messages/${convo._id}`,
   });

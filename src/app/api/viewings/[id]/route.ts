@@ -3,6 +3,7 @@ import { assertId, assertMode, authed, fail, handler, parseBody } from "@/lib/ap
 import { postEvent } from "@/lib/conversations";
 import { formatDateTime } from "@/lib/format";
 import { Conversation, Listing, Viewing } from "@/lib/models";
+import { modeForSide, sideOf } from "@/lib/roles-on-record";
 import { isBookableSlot, normalizeViewing } from "@/lib/schedule";
 
 const Body = z.discriminatedUnion("action", [
@@ -25,10 +26,12 @@ export const POST = handler(async (req, ctx: RouteContext<"/api/viewings/[id]">)
   const body = await parseBody(req, Body);
   const v = await Viewing.findById(assertId(id));
   if (!v) fail(404, "Viewing not found.");
-  const role: "landlord" | "tenant" | null = String(v!.landlord) === String(user._id) ? "landlord" : String(v!.tenant) === String(user._id) ? "tenant" : null;
+  // The "landlord" side of a viewing is whoever handles the listing: the agent where there is one.
+  const role = sideOf(v!, user._id);
   if (!role) fail(404, "Viewing not found.");
-  assertMode(user, role!);
+  assertMode(user, modeForSide(v!, role!));
   const viewing = v!;
+  const handlerName = viewing.agent ? "agent" : "owner";
   const now = new Date();
   const actor = { id: user._id, role: role! };
   const link = "/viewings";
@@ -59,7 +62,7 @@ export const POST = handler(async (req, ctx: RouteContext<"/api/viewings/[id]">)
       await viewing.save();
       await postEvent(viewing.conversation, actor, `Declined the visit on ${formatDateTime(viewing.startsAt)}${reply ? `. ${reply}` : ""}`, {
         kind: "viewing",
-        title: "The owner could not do your visit",
+        title: `The ${handlerName} could not do your visit`,
         link,
       });
       break;
@@ -82,7 +85,7 @@ export const POST = handler(async (req, ctx: RouteContext<"/api/viewings/[id]">)
       await viewing.save();
       await postEvent(viewing.conversation, actor, `Proposed a new time for the visit: ${formatDateTime(startsAt)}${reply ? `. ${reply}` : ""}`, {
         kind: "viewing",
-        title: "The owner proposed a new viewing time",
+        title: `The ${handlerName} proposed a new viewing time`,
         link,
       });
       break;
@@ -109,7 +112,7 @@ export const POST = handler(async (req, ctx: RouteContext<"/api/viewings/[id]">)
       await viewing.save();
       await postEvent(viewing.conversation, actor, `Cancelled the visit on ${formatDateTime(viewing.startsAt)}${reply ? `. ${reply}` : ""}`, {
         kind: "viewing",
-        title: `${role === "tenant" ? "The tenant" : "The owner"} cancelled a viewing`,
+        title: `${role === "tenant" ? "The tenant" : `The ${handlerName}`} cancelled a viewing`,
         link,
       });
       break;

@@ -30,3 +30,9 @@ export async function backfillNotificationAudience() {
   await Notification.bulkWrite(ops);
   return ops.length;
 }
+
+/** A chat is now unique per tenant, listing and agent, so the old two-field index has to go. */
+export async function migrateForAgents() {
+  await Conversation.collection.dropIndex("listing_1_tenant_1").catch(() => {});
+  await Conversation.createIndexes();
+}

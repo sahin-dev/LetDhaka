@@ -10,6 +10,7 @@ import {
   ChevronRight,
   List,
   LocateFixed,
+  CircleDot,
   Map as MapIcon,
   SearchX,
   SlidersHorizontal,
@@ -18,10 +19,12 @@ import {
 import { toast } from "sonner";
 import { AreaCombobox } from "@/components/area-combobox";
 import { ListingCard } from "@/components/listing-card";
+import { useDialog } from "@/components/modal";
+import { getArea } from "@/lib/areas";
 import { ListingsMap } from "@/components/map";
 import { Button, EmptyState, buttonClass, cn } from "@/components/ui";
 import { ELIGIBILITY, ELIGIBILITY_KEYS, FACILITIES, FACILITY_KEYS, UNIT_TYPES, UNIT_TYPE_KEYS, type Facility } from "@/lib/constants";
-import { filtersToQuery, type SearchFilters, type SortKey } from "@/lib/filters";
+import { MAX_RADIUS_KM, MIN_RADIUS_KM, filtersToQuery, type SearchFilters, type SortKey } from "@/lib/filters";
 import { formatBDT } from "@/lib/format";
 import type { ListingDTO, Match } from "@/lib/listings";
 
@@ -34,6 +37,8 @@ type Props = {
   favourites: string[];
   signedIn: boolean;
   personalized: boolean;
+  /** Every home inside the radius circle (only set during a radius search). */
+  mapPoints?: { id: string; lat: number; lng: number; price: number; title: string }[];
 };
 
 function Popover({ label, active, children, align = "left" }: { label: ReactNode; active?: boolean; children: (close: () => void) => ReactNode; align?: "left" | "right" }) {
@@ -56,7 +61,7 @@ function Popover({ label, active, children, align = "left" }: { label: ReactNode
     };
   }, [open]);
   return (
-    <div className="relative" ref={ref}>
+    <div className="relative shrink-0" ref={ref}>
       <button
         ref={trigger}
         onClick={() => setOpen((o) => !o)}
@@ -70,7 +75,7 @@ function Popover({ label, active, children, align = "left" }: { label: ReactNode
         <ChevronDown className={cn("h-4 w-4 transition", open && "rotate-180")} />
       </button>
       {open && (
-        <div className={cn("absolute top-12 z-30 w-80 animate-fade-in rounded-2xl border border-ink-200 bg-white p-5 shadow-lift", align === "right" ? "right-0" : "left-0")}>
+        <div className={cn("z-30 animate-fade-in rounded-2xl border border-ink-200 bg-white p-5 shadow-lift max-sm:fixed max-sm:inset-x-3 max-sm:bottom-3 sm:absolute sm:top-12 sm:w-80", align === "right" ? "sm:right-0" : "sm:left-0")}>
           {children(() => setOpen(false))}
         </div>
       )}
@@ -78,7 +83,7 @@ function Popover({ label, active, children, align = "left" }: { label: ReactNode
   );
 }
 
-export function SearchView({ filters, title, items, total, pages, favourites, signedIn, personalized }: Props) {
+export function SearchView({ filters, title, items, total, pages, favourites, signedIn, personalized, mapPoints }: Props) {
   const router = useRouter();
   const path = usePathname();
   const [pending, startTransition] = useTransition();
@@ -119,22 +124,49 @@ export function SearchView({ filters, title, items, total, pages, favourites, si
     );
   };
 
-  const points = items.map(({ l }) => ({ id: l.id, lat: l.lat, lng: l.lng, price: l.rent, title: l.title }));
+  const startRadius = () => {
+    const a = getArea(filters.area);
+    apply({ near: { lat: a?.lat ?? 23.7808, lng: a?.lng ?? 90.4026, km: 2 }, area: undefined, q: undefined, sort: "nearest" });
+  };
+  const moveCircle = (lat: number, lng: number) => filters.near && apply({ near: { ...filters.near, lat, lng } });
+  const radius = filters.near ? { ...filters.near, onMove: moveCircle } : undefined;
+  const radiusPanel = filters.near && (
+    <RadiusPanel
+      key={filters.near.km}
+      km={filters.near.km}
+      count={total}
+      onChange={(km) => apply({ near: { ...filters.near!, km } })}
+      onClear={() => apply({ near: undefined, sort: "recommended" })}
+    />
+  );
+
+  const points = mapPoints ?? items.map(({ l }) => ({ id: l.id, lat: l.lat, lng: l.lng, price: l.rent, title: l.title }));
 
   return (
     <div>
       {/* Filter bar */}
-      <div className="sticky top-[60px] z-30 border-b border-ink-200/70 bg-white/95 backdrop-blur">
+      {/* No backdrop blur on phones: it would trap the fixed-position filter sheets inside this bar. */}
+      <div className="sticky top-[60px] z-40 border-b border-ink-200/70 bg-white sm:bg-white/95 sm:backdrop-blur">
         <div className="flex flex-wrap items-center gap-2 px-4 py-3 sm:px-6 lg:px-8">
           <AreaCombobox
             value={filters.area ?? null}
             onChange={(area) => apply({ area: area ?? undefined, near: undefined, q: undefined })}
-            className="w-56 shrink-0"
+            className="w-full shrink-0 sm:w-56"
             inputClassName="h-10 rounded-full"
             placeholder="Any area"
           />
+          {/* One swipeable row on phones; from tablet up the chips join the wrapping bar. */}
+          <div className="no-scrollbar -mx-4 flex w-[calc(100%+2rem)] items-center gap-2 overflow-x-auto px-4 sm:contents">
           <button onClick={nearMe} className={cn("inline-flex h-10 shrink-0 items-center gap-1.5 rounded-full border px-4 text-sm font-medium", filters.near ? "border-ink-900 bg-ink-900 text-white" : "border-ink-200 bg-white text-ink-800 hover:border-ink-300")}>
             <LocateFixed className="h-4 w-4" /> {filters.near ? `Within ${filters.near.km} km` : "Near me"}
+          </button>
+
+          <button
+            onClick={filters.near ? () => apply({ near: undefined, sort: "recommended" }) : startRadius}
+            className={cn("inline-flex h-10 shrink-0 items-center gap-1.5 rounded-full border px-4 text-sm font-medium", filters.near ? "border-ink-900 bg-ink-900 text-white" : "border-ink-200 bg-white text-ink-800 hover:border-ink-300")}
+            title="Drop a pin on the map and search within a radius"
+          >
+            <CircleDot className="h-4 w-4" /> {filters.near ? "Clear radius" : "Radius"}
           </button>
 
           <Popover label={filters.type ? UNIT_TYPES[filters.type] : "Home type"} active={!!filters.type}>
@@ -200,6 +232,8 @@ export function SearchView({ filters, title, items, total, pages, favourites, si
               Clear all
             </Link>
           )}
+
+          </div>
 
           <div className="ml-auto hidden shrink-0 items-center gap-2 lg:flex">
             <button onClick={() => setShowMap((m) => !m)} className={buttonClass({ variant: "secondary", size: "sm" }, "rounded-full")}>
@@ -300,7 +334,8 @@ export function SearchView({ filters, title, items, total, pages, favourites, si
         {showMap && (
           <div className="hidden lg:block">
             <div className="sticky top-[125px] h-[calc(100dvh-125px)] border-l border-ink-200">
-              <ListingsMap points={points} activeId={hovered} onHover={setHovered} onSelect={(id) => router.push(`/listings/${id}`)} />
+              <ListingsMap points={points} radius={radius} activeId={hovered} onHover={setHovered} onSelect={(id) => router.push(`/listings/${id}`)} />
+              {radiusPanel}
             </div>
           </div>
         )}
@@ -315,7 +350,8 @@ export function SearchView({ filters, title, items, total, pages, favourites, si
       </button>
       {mobileMap && (
         <div className="fixed inset-0 z-50 bg-white lg:hidden">
-          <ListingsMap points={points} onSelect={(id) => router.push(`/listings/${id}`)} />
+          <ListingsMap points={points} radius={radius} onSelect={(id) => router.push(`/listings/${id}`)} />
+          {radiusPanel}
           <button onClick={() => setMobileMap(false)} className="absolute left-1/2 top-4 z-[1000] inline-flex -translate-x-1/2 items-center gap-2 rounded-full bg-ink-900 px-5 py-3 text-sm font-semibold text-white shadow-lift">
             <List className="h-4 w-4" /> Show list
           </button>
@@ -323,6 +359,45 @@ export function SearchView({ filters, title, items, total, pages, favourites, si
       )}
 
       {moreOpen && <MoreFilters filters={filters} onClose={() => setMoreOpen(false)} onApply={(p) => (apply(p), setMoreOpen(false))} />}
+    </div>
+  );
+}
+
+/** Floating radius control over the map. Commits after the slider settles so we don't search on every pixel. */
+function RadiusPanel({ km, count, onChange, onClear }: { km: number; count: number; onChange: (km: number) => void; onClear: () => void }) {
+  const [value, setValue] = useState(km);
+  useEffect(() => {
+    if (value === km) return;
+    const t = setTimeout(() => onChange(value), 450);
+    return () => clearTimeout(t);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [value]);
+  return (
+    <div className="absolute bottom-6 left-1/2 z-[1000] w-[min(22rem,calc(100%-2rem))] -translate-x-1/2 rounded-2xl border border-ink-200 bg-white/95 p-4 shadow-lift backdrop-blur">
+      <div className="flex items-baseline justify-between gap-3">
+        <label htmlFor="radius-km" className="text-sm font-semibold text-ink-900">
+          Radius: {value < 1 ? `${Math.round(value * 1000)} m` : `${value.toFixed(1).replace(/\.0$/, "")} km`}
+        </label>
+        <span className="text-sm text-ink-600">
+          {count} {count === 1 ? "home" : "homes"} inside
+        </span>
+      </div>
+      <input
+        id="radius-km"
+        type="range"
+        min={MIN_RADIUS_KM}
+        max={MAX_RADIUS_KM}
+        step={0.1}
+        value={value}
+        onChange={(e) => setValue(Number(e.target.value))}
+        className="mt-3 w-full accent-brand-600"
+      />
+      <div className="mt-2 flex items-center justify-between text-xs text-ink-500">
+        <span>Click the map or drag the pin to move the centre</span>
+        <button onClick={onClear} className="font-semibold text-ink-800 underline-offset-2 hover:underline">
+          Clear
+        </button>
+      </div>
     </div>
   );
 }
@@ -363,6 +438,7 @@ function PriceForm({ filters, onApply }: { filters: SearchFilters; onApply: (p: 
 }
 
 function MoreFilters({ filters, onClose, onApply }: { filters: SearchFilters; onClose: () => void; onApply: (p: Partial<SearchFilters>) => void }) {
+  const dialog = useDialog(onClose);
   const [f, setF] = useState({
     facilities: filters.facilities,
     furnished: filters.furnished,
@@ -385,7 +461,7 @@ function MoreFilters({ filters, onClose, onApply }: { filters: SearchFilters; on
   const setFlag = (k: "furnished" | "ownerOnly" | "pets", v: boolean) => setF((s) => ({ ...s, [k]: v || undefined }));
 
   return (
-    <div className="fixed inset-0 z-50 flex items-end justify-center sm:items-center" role="dialog" aria-modal aria-label="More filters">
+    <div ref={dialog} tabIndex={-1} className="fixed inset-0 z-50 flex items-end justify-center outline-none sm:items-center" role="dialog" aria-modal aria-label="More filters">
       <div className="absolute inset-0 bg-ink-950/40 backdrop-blur-sm" onClick={onClose} />
       <div className="relative flex max-h-[90dvh] w-full max-w-xl animate-fade-in flex-col rounded-t-3xl bg-white shadow-lift sm:rounded-xl">
         <div className="flex items-center justify-between border-b border-ink-100 px-6 py-4">

@@ -74,12 +74,12 @@ export function HeroSearch() {
         }}
         className="flex flex-col gap-1 rounded-xl border border-ink-300 bg-white p-1.5 shadow-card sm:flex-row sm:items-center sm:gap-0"
       >
-        <AreaCombobox value={area} onChange={setArea} bare className="flex-1" placeholder="Search area, e.g. Mirpur 10, ধানমন্ডি" />
+        <AreaCombobox value={area} onChange={setArea} bare className="min-w-0 flex-1" placeholder="Area, e.g. Mirpur 10" />
         <div className="hidden h-8 w-px bg-ink-200 sm:block" />
         <select
           value={budget}
           onChange={(e) => setBudget(e.target.value)}
-          className="h-12 rounded-lg bg-transparent px-3 text-[15px] text-ink-800 outline-none sm:w-44"
+          className="h-12 rounded-lg bg-transparent px-3 text-[15px] text-ink-800 outline-none sm:w-40"
           aria-label="Budget"
         >
           {BUDGETS.map((b) => (
@@ -92,8 +92,9 @@ export function HeroSearch() {
           type="button"
           onClick={nearMe}
           className="flex h-12 items-center justify-center gap-2 rounded-lg px-3 text-sm font-medium text-ink-600 transition hover:bg-ink-100 hover:text-ink-900"
+          title="Search near me"
         >
-          <LocateFixed className="h-4 w-4" /> Near me
+          <LocateFixed className="h-4 w-4" /> <span className="sm:sr-only">Near me</span>
         </button>
         <button type="submit" className="flex h-12 items-center justify-center gap-2 rounded-lg bg-ink-900 px-6 text-[15px] font-medium text-white transition hover:bg-ink-800">
           <Search className="h-4 w-4" /> Search

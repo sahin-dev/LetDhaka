@@ -15,7 +15,8 @@ export const metadata: Metadata = { title: "ToLet Plus" };
 export default async function PlansPage() {
   const user = await getCurrentUser();
   const account = modeOf(user);
-  if (account === "admin") redirect(MODE_HOME.admin);
+  // ToLet Plus is for tenants and owners.
+  if (account === "admin" || account === "agent") redirect(MODE_HOME[account]);
   const active = user ? await activePlans(user._id) : {};
   const mode = paymentMode();
   // Guests compare both plans; a signed-in account sees the one plan it can buy.

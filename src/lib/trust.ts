@@ -56,8 +56,9 @@ export type ReviewItem = {
 
 async function hasRelationship(landlordId: Id, tenantId: Id) {
   const [c, v, a] = await Promise.all([
-    Conversation.exists({ landlord: landlordId, tenant: tenantId }),
-    Viewing.exists({ landlord: landlordId, tenant: tenantId }),
+    // Chats and visits an agent handled give the owner no relationship with the tenant; a prepared agreement does.
+    Conversation.exists({ landlord: landlordId, tenant: tenantId, agent: null }),
+    Viewing.exists({ landlord: landlordId, tenant: tenantId, agent: null }),
     Agreement.exists({ landlord: landlordId, tenant: tenantId }),
   ]);
   return !!(c || v || a);

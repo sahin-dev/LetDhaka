@@ -7,7 +7,7 @@ import { PAGE_SIZE, pageOf, type AdminSearchParams } from "@/lib/admin";
 import { requireAdmin } from "@/lib/auth";
 import { ADMIN_SLA_HOURS, LISTING_STATUS, REPORT_REASONS, type ListingStatus, type ReportReason } from "@/lib/constants";
 import { formatBDT, formatPhone, timeAgo } from "@/lib/format";
-import { Listing, Report, User } from "@/lib/models";
+import { AgentProfile, Listing, Report, User } from "@/lib/models";
 import { ReportActions } from "../actions";
 import { AdminHeader, Age, Pager } from "../admin-ui";
 
@@ -43,7 +43,9 @@ export default async function ReportsQueue({ searchParams }: { searchParams: Adm
   const groups = result?.items ?? [];
   const total = result?.total[0]?.n ?? 0;
 
-  const listings = await Listing.find({ _id: { $in: groups.map((g) => g._id) } }).select("title status area rent owner moderation.hold").lean();
+  const listings = await Listing.find({ _id: { $in: groups.map((g) => g._id) } }).select("title status area rent owner agent moderation.hold").lean();
+  const agents = await AgentProfile.find({ user: { $in: listings.flatMap((l) => (l.agent ? [l.agent] : [])) } }).select("user displayName").lean();
+  const agentName = new Map(agents.map((a) => [String(a.user), a.displayName]));
   const lMap = new Map(listings.map((l) => [String(l._id), l]));
   const people = await User.find({ _id: { $in: [...groups.flatMap((g) => g.reports.map((r) => r.reporter)), ...listings.map((l) => l.owner)] } })
     .select("name phone status")
@@ -85,6 +87,14 @@ export default async function ReportsQueue({ searchParams }: { searchParams: Adm
                         </Link>{" "}
                         {owner ? formatPhone(owner.phone) : ""}
                         {owner?.status === "suspended" && <span className="font-medium text-red-700"> · suspended</span>}
+                        {l.agent && (
+                          <>
+                            {" "}· agent{" "}
+                            <Link href={`/admin/agents?id=${l.agent}`} className="font-medium text-ink-800 hover:underline">
+                              {agentName.get(String(l.agent)) ?? "Unknown"}
+                            </Link>
+                          </>
+                        )}
                       </div>
                     </>
                   ) : (

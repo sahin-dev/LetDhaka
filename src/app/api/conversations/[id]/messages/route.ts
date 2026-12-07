@@ -1,15 +1,16 @@
 import { z } from "zod";
 import { assertId, assertMode, authed, fail, handler, parseBody } from "@/lib/api";
-import { SCAM_PATTERNS } from "@/lib/constants";
+import { flagMessage } from "@/lib/message-flags";
 import { Conversation, Message, Notification } from "@/lib/models";
+import { managerMode, managerOf, modeForSide, sideOf } from "@/lib/roles-on-record";
 import type { UserDoc } from "@/lib/models";
 
 async function loadConversation(id: string, user: UserDoc) {
   const convo = await Conversation.findById(assertId(id));
   if (!convo) fail(404, "Conversation not found.");
-  const role = String(convo!.tenant) === String(user._id) ? "tenant" : String(convo!.landlord) === String(user._id) ? "landlord" : null;
+  const role = sideOf(convo!, user._id);
   if (!role) fail(403, "Not your conversation.");
-  assertMode(user, role!);
+  assertMode(user, modeForSide(convo!, role!));
   return { convo: convo!, role: role! };
 }
 
@@ -31,7 +32,7 @@ export const GET = handler(async (req, ctx: RouteContext<"/api/conversations/[id
       id: String(m._id),
       body: m.body,
       mine: String(m.sender) === String(user._id),
-      flagged: m.flagged,
+      flagged: m.flagged && m.flagReason !== "contact",
       kind: m.kind ?? "text",
       createdAt: new Date(m.createdAt).toISOString(),
     })),
@@ -46,8 +47,9 @@ export const POST = handler(async (req, ctx: RouteContext<"/api/conversations/[i
   const { convo, role } = await loadConversation(id, user);
   const { body } = await parseBody(req, Body);
 
-  const flagged = SCAM_PATTERNS.some((r) => r.test(body));
-  const msg = await Message.create({ conversation: convo._id, sender: user._id, body, flagged });
+  const flag = flagMessage(body, !!convo.agent);
+  const msg = await Message.create({ conversation: convo._id, sender: user._id, body, ...flag });
+  const flagged = flag.flagged && flag.flagReason !== "contact";
 
   const otherKey = role === "tenant" ? "unreadLandlord" : "unreadTenant";
   const wasUnread = convo[otherKey] > 0;
@@ -59,10 +61,10 @@ export const POST = handler(async (req, ctx: RouteContext<"/api/conversations/[i
 
   if (!wasUnread) {
     await Notification.create({
-      user: role === "tenant" ? convo.landlord : convo.tenant,
-      audience: role === "tenant" ? "landlord" : "tenant",
+      user: role === "tenant" ? managerOf(convo) : convo.tenant,
+      audience: role === "tenant" ? managerMode(convo) : "tenant",
       kind: "message",
-      title: `New message from ${user.name || (role === "tenant" ? "a tenant" : "the owner")}`,
+      title: `New message from ${user.name || (role === "tenant" ? "a tenant" : convo.agent ? "the agent" : "the owner")}`,
       body: body.slice(0, 140),
       link: `/messages/${convo._id}`,
     });

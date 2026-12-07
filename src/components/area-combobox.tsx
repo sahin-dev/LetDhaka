@@ -13,6 +13,7 @@ export function AreaCombobox({
   className,
   inputClassName,
   bare = false,
+  allowed,
 }: {
   value: string | null;
   onChange: (slug: string | null) => void;
@@ -20,6 +21,8 @@ export function AreaCombobox({
   className?: string;
   inputClassName?: string;
   bare?: boolean;
+  /** Limits the choice to these areas, e.g. the ones an agent is approved for. */
+  allowed?: string[];
 }) {
   const selected = getArea(value);
   const [text, setText] = useState(selected?.name ?? "");
@@ -27,7 +30,10 @@ export function AreaCombobox({
   const [cursor, setCursor] = useState(0);
   const listId = useId();
   const inputRef = useRef<HTMLInputElement>(null);
-  const results = useMemo(() => searchAreas(selected && text === selected.name ? "" : text, 8), [text, selected]);
+  const results = useMemo(() => {
+    const q = selected && text === selected.name ? "" : text;
+    return allowed ? searchAreas(q, 500).filter((a) => allowed.includes(a.slug)).slice(0, 8) : searchAreas(q, 8);
+  }, [text, selected, allowed]);
 
   const choose = (slug: string | null) => {
     onChange(slug);

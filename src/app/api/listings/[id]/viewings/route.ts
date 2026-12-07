@@ -4,6 +4,7 @@ import { VIEWING_MAX_OPEN_PER_LISTING } from "@/lib/constants";
 import { ensureConversation, postEvent } from "@/lib/conversations";
 import { formatDateTime } from "@/lib/format";
 import { Listing, User, Viewing } from "@/lib/models";
+import { sameId } from "@/lib/roles-on-record";
 import { isBookableSlot, normalizeViewing } from "@/lib/schedule";
 
 const Body = z.object({
@@ -17,9 +18,9 @@ export const POST = handler(async (req, ctx: RouteContext<"/api/listings/[id]/vi
   const { id } = await ctx.params;
   const user = await authedAs("tenant");
   const body = await parseBody(req, Body);
-  const listing = await Listing.findById(assertId(id)).select("owner status title viewing").lean();
+  const listing = await Listing.findById(assertId(id)).select("owner agent agentFee status title viewing").lean();
   if (!listing || listing.status !== "live") fail(404, "This listing is no longer available.");
-  if (String(listing!.owner) === String(user._id)) fail(400, "This is your own listing.");
+  if (sameId(listing!.owner, user._id) || sameId(listing!.agent, user._id)) fail(400, "This is your own listing.");
   if (body.name && !user.name) await User.updateOne({ _id: user._id }, { $set: { name: body.name } });
 
   const settings = normalizeViewing(listing!.viewing);
@@ -31,11 +32,12 @@ export const POST = handler(async (req, ctx: RouteContext<"/api/listings/[id]/vi
   const busy = await Viewing.find({ listing: listing!._id, status: { $in: ["requested", "confirmed"] }, endsAt: { $gt: new Date() } }).select("startsAt endsAt").lean();
   if (!isBookableSlot(settings, busy, startsAt)) fail(409, "That time is no longer free. Please pick another slot.");
 
-  const convo = await ensureConversation({ _id: listing!._id, owner: listing!.owner }, user._id);
+  const convo = await ensureConversation(listing!, user._id);
   const viewing = await Viewing.create({
     listing: listing!._id,
     tenant: user._id,
     landlord: listing!.owner,
+    agent: listing!.agent ?? null,
     conversation: convo._id,
     startsAt,
     endsAt: new Date(startsAt.getTime() + settings.slotMinutes * 60_000),

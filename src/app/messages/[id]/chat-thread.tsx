@@ -33,6 +33,11 @@ type Props = {
   trust: ReactNode;
   verified: { phone: boolean; id: boolean } | null;
   lead: { householdType: string; members: number | null; occupation: string; moveIn: string | null };
+  /** An agent handles the owner's side of this chat. */
+  agented: boolean;
+  /** Whether the handling side of this chat still handles the listing. */
+  current: boolean;
+  charge: string | null;
   listing: { id: string; title: string; image: string | null; rent: number; status: string; address: string } | null;
   initial: Msg[];
 };
@@ -51,7 +56,7 @@ function dayLabel(iso: string) {
   return d.toLocaleDateString("en-GB", { day: "numeric", month: "long" });
 }
 
-export function ChatThread({ conversationId, role, otherName, userName, status: initialStatus, lead, listing, initial, viewing, agreement, trust, verified }: Props) {
+export function ChatThread({ conversationId, role, otherName, userName, status: initialStatus, lead, listing, initial, viewing, agreement, trust, verified, agented, current, charge }: Props) {
   const router = useRouter();
   const [booking, setBooking] = useState(false);
   const [creating, setCreating] = useState(false);
@@ -147,7 +152,7 @@ export function ChatThread({ conversationId, role, otherName, userName, status: 
         <div className="min-w-0 flex-1">
           <div className="truncate font-semibold text-ink-900">{otherName}</div>
           <div className="flex items-center gap-2 text-xs text-ink-500">
-            {role === "tenant" ? "Owner" : "Interested tenant"}
+            {role === "tenant" ? (agented ? "Agent for the owner" : "Owner") : "Interested tenant"}
             {verified?.phone && (
               <span className="inline-flex items-center gap-0.5 text-brand-800">
                 <Check className="h-3 w-3" strokeWidth={3} /> Phone
@@ -222,6 +227,7 @@ export function ChatThread({ conversationId, role, otherName, userName, status: 
               </Link>
             ) : (
               role === "tenant" &&
+              current &&
               listing.status === "live" && (
                 <button onClick={() => setBooking(true)} className="inline-flex items-center gap-1.5 rounded-md bg-ink-900 px-2 py-1 font-medium text-white hover:bg-ink-800">
                   <CalendarDays className="h-3.5 w-3.5" /> Book a visit
@@ -233,7 +239,8 @@ export function ChatThread({ conversationId, role, otherName, userName, status: 
                 <FileSignature className="h-3.5 w-3.5" /> Agreement {agreement.number} · {AGREEMENT_STATUS[agreement.status]}
               </Link>
             ) : (
-              role === "landlord" && (
+              role === "landlord" &&
+              current && (
                 <button onClick={prepareAgreement} disabled={creating} className="inline-flex items-center gap-1.5 rounded-md bg-white px-2 py-1 font-medium text-ink-800 ring-1 ring-ink-300 hover:bg-ink-50 disabled:opacity-50">
                   <FileSignature className="h-3.5 w-3.5" /> {creating ? "Preparing…" : "Prepare rental agreement"}
                 </button>
@@ -252,6 +259,7 @@ export function ChatThread({ conversationId, role, otherName, userName, status: 
           )}
         </div>
       )}
+      {charge && <p className="border-b border-blue-100 bg-blue-50 px-4 py-2 text-xs leading-relaxed text-blue-950 sm:px-5">{charge}</p>}
       {booking && listing && <BookingModal listingId={listing.id} userName={userName} onClose={() => setBooking(false)} />}
 
       {/* Messages */}

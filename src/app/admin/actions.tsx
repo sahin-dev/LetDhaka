@@ -267,9 +267,9 @@ export function IdentityActions({ userId, name }: { userId: string; name: string
 
 type ListingAction = "reinstate" | "pause" | "takedown";
 const LISTING_ACTIONS: Record<ListingAction, { label: string; help: string; danger?: boolean; needsReason: boolean; done: string }> = {
-  reinstate: { label: "Reinstate", help: "Goes live again for 30 days. The owner is told.", needsReason: false, done: "Listing is live again" },
-  pause: { label: "Pause", help: "Leaves search at once. The owner cannot resume it; editing it sends it to the review queue.", needsReason: true, done: "Listing paused" },
-  takedown: { label: "Take down", help: "Removed from ToLet Dhaka. The owner is told why and can fix it and resubmit for review.", danger: true, needsReason: true, done: "Listing taken down" },
+  reinstate: { label: "Reinstate", help: "Goes live again for 30 days. Whoever manages it is told.", needsReason: false, done: "Listing is live again" },
+  pause: { label: "Pause", help: "Leaves search at once. It cannot simply be resumed; editing it sends it to the review queue.", needsReason: true, done: "Listing paused" },
+  takedown: { label: "Take down", help: "Removed from ToLet Dhaka. The owner, or the agent managing it, is told why and can fix it and resubmit.", danger: true, needsReason: true, done: "Listing taken down" },
 };
 
 /** One "Moderate" button per listing row; the dialog offers only the actions valid for its current state. */
@@ -326,7 +326,7 @@ function ModerateDialog({ listingId, title, available, onClose }: { listingId: s
           </div>
         )}
         <label className="mt-4 block">
-          <span className="label">{spec.needsReason ? "Reason, shown to the owner" : "Note (optional)"}</span>
+          <span className="label">{spec.needsReason ? "Reason, shown to the owner or agent" : "Note (optional)"}</span>
           <textarea className="input" rows={3} maxLength={500} value={note} onChange={(e) => setNote(e.target.value)} placeholder={spec.needsReason ? "Shown to the owner" : "For the activity log"} />
         </label>
         <div className="mt-5 flex justify-end gap-2">

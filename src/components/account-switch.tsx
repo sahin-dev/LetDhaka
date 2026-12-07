@@ -53,13 +53,24 @@ export function SwitchAccountButton({
   );
 }
 
-/** Two-segment control showing the current account; the other segment switches. `dot` marks unread items there. */
-export function AccountToggle({ mode, otherUnread, onDone }: { mode: MemberMode; otherUnread: number; onDone?: () => void }) {
+/** Shows the current account; the other segments switch. A number marks unread items there. */
+export function AccountToggle({
+  mode,
+  modes,
+  unread,
+  onDone,
+}: {
+  mode: MemberMode;
+  modes: MemberMode[];
+  unread: Partial<Record<MemberMode, number>>;
+  onDone?: () => void;
+}) {
   const { run, busy } = useSwitchAccount();
   return (
-    <div role="group" aria-label="Account" className="grid grid-cols-2 gap-1 rounded-lg bg-ink-100 p-1">
-      {(["tenant", "landlord"] as const).map((m) => {
+    <div role="group" aria-label="Account" className={cn("grid gap-1 rounded-lg bg-ink-100 p-1", modes.length > 2 ? "grid-cols-3" : "grid-cols-2")}>
+      {modes.map((m) => {
         const current = m === mode;
+        const waiting = unread[m] ?? 0;
         return (
           <button
             key={m}
@@ -77,9 +88,9 @@ export function AccountToggle({ mode, otherUnread, onDone }: { mode: MemberMode;
             )}
           >
             {MODE_LABEL[m]}
-            {!current && otherUnread > 0 && (
-              <span className="num ml-1.5 flex h-4 min-w-4 items-center justify-center rounded-full bg-brand-700 px-1 text-[10px] font-semibold text-white" aria-label={`${otherUnread} new`}>
-                {otherUnread > 9 ? "9+" : otherUnread}
+            {!current && waiting > 0 && (
+              <span className="num ml-1.5 flex h-4 min-w-4 items-center justify-center rounded-full bg-brand-700 px-1 text-[10px] font-semibold text-white" aria-label={`${waiting} new`}>
+                {waiting > 9 ? "9+" : waiting}
               </span>
             )}
           </button>

@@ -4,6 +4,7 @@ import { notFound } from "next/navigation";
 import { isValidObjectId } from "mongoose";
 import { ArrowLeft } from "lucide-react";
 import { ButtonLink, Notice } from "@/components/ui";
+import { managingAgent } from "@/lib/agent-public";
 import { requireSide, requireUser } from "@/lib/auth";
 import { MARITAL_STATUS, type MaritalStatus } from "@/lib/constants";
 import { formatPhone } from "@/lib/format";
@@ -82,6 +83,7 @@ export default async function PoliceFormPage({ params, searchParams }: { params:
     User.findById(t.tenant).select("phone").lean(),
   ]);
   const f = saved;
+  const hideOwnerPhone = role === "tenant" && !!(await managingAgent(t))?.current;
   const pf = t.policeForm;
   const today = todayYmd();
 
@@ -222,7 +224,7 @@ export default async function PoliceFormPage({ params, searchParams }: { params:
 
         <Block title="Owner" bn="বাড়িওয়ালা">
           <F en="Name" bn="নাম" v={agreement?.terms?.landlordName || landlord?.name || ""} />
-          <F en="Mobile" bn="মোবাইল" v={landlord?.phone ? formatPhone(landlord.phone) : ""} mono />
+          <F en="Mobile" bn="মোবাইল" v={landlord?.phone && !hideOwnerPhone ? formatPhone(landlord.phone) : ""} mono />
           <F
             en="House / road / area"
             bn="বাড়ি / রোড / এলাকা"

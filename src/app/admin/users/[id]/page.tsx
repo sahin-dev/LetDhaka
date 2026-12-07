@@ -5,9 +5,9 @@ import { isValidObjectId } from "mongoose";
 import { ArrowLeft, ShieldAlert } from "lucide-react";
 import { Avatar, Badge, Notice, StatusDot } from "@/components/ui";
 import { requireAdmin } from "@/lib/auth";
-import { ADMIN_ACTIONS, IDENTITY_STATUS, LISTING_STATUS, type AdminActionKey, type IdentityStatus, type ListingStatus } from "@/lib/constants";
+import { ADMIN_ACTIONS, AGENT_STATUS, IDENTITY_STATUS, LISTING_STATUS, type AdminActionKey, type AgentStatus, type IdentityStatus, type ListingStatus } from "@/lib/constants";
 import { formatBDT, formatDate, formatPhone, timeAgo } from "@/lib/format";
-import { AdminAction, Conversation, Listing, Message, Report, Review, Subscription, Tenancy, User, Viewing } from "@/lib/models";
+import { AdminAction, AgentProfile, Conversation, Listing, Message, Report, Review, Subscription, Tenancy, User, Viewing } from "@/lib/models";
 import { ListingModeration, UserModeration } from "../../actions";
 import { DataTable, StatTile, td, th } from "../../admin-ui";
 
@@ -20,12 +20,15 @@ export default async function AdminUser({ params }: { params: Promise<{ id: stri
   const user = await User.findById(id).lean();
   if (!user) notFound();
 
-  const listingIds = (await Listing.find({ owner: user._id }).select("_id").lean()).map((l) => l._id);
+  // Listings they answer for: their own, and any they manage as an agent.
+  const theirs = { $or: [{ owner: user._id }, { agent: user._id }] };
+  const listingIds = (await Listing.find(theirs).select("_id").lean()).map((l) => l._id);
+  const agent = await AgentProfile.findOne({ user: user._id }).select("displayName status areas").lean();
   const [listings, leadsAsTenant, leadsAsOwner, viewings, tenancies, reportsFiled, reportsAgainst, flagged, reviews, plus, history] = await Promise.all([
-    Listing.find({ owner: user._id }).sort({ updatedAt: -1 }).limit(50).select("title status rent area moderation.hold updatedAt").lean(),
+    Listing.find(theirs).sort({ updatedAt: -1 }).limit(50).select("title status rent area owner agent moderation.hold updatedAt").lean(),
     Conversation.countDocuments({ tenant: user._id }),
-    Conversation.countDocuments({ landlord: user._id }),
-    Viewing.countDocuments({ $or: [{ tenant: user._id }, { landlord: user._id }] }),
+    Conversation.countDocuments({ $or: [{ landlord: user._id, agent: null }, { agent: user._id }] }),
+    Viewing.countDocuments({ $or: [{ tenant: user._id }, { landlord: user._id, agent: null }, { agent: user._id }] }),
     Tenancy.aggregate<{ _id: string; n: number }>([
       { $match: { $or: [{ tenant: user._id }, { landlord: user._id }] } },
       { $group: { _id: { $cond: [{ $eq: ["$tenant", user._id] }, "tenant", "landlord"] }, n: { $sum: 1 } } },
@@ -124,13 +127,14 @@ export default async function AdminUser({ params }: { params: Promise<{ id: stri
                       <Link href={`/listings/${l._id}`} target="_blank" className="line-clamp-1 font-medium text-ink-900 hover:text-brand-800">
                         {l.title}
                       </Link>
+                      {l.agent && <div className="text-[11px] text-ink-500">{String(l.agent) === id ? "Manages as agent" : "Managed by an agent"}</div>}
                     </td>
                     <td className={`${td} num text-right`}>{formatBDT(l.rent)}</td>
                     <td className={td}>
                       <StatusDot tone={l.status === "live" ? "brand" : l.status === "rejected" ? "red" : l.status === "pending" ? "amber" : "neutral"}>
                         {LISTING_STATUS[l.status as ListingStatus]}
                       </StatusDot>
-                      {l.moderation?.hold && <div className="mt-0.5 text-[11px] font-medium text-red-700">{l.moderation.hold === "suspension" ? "Held: owner suspended" : "Held by ToLet Dhaka"}</div>}
+                      {l.moderation?.hold && <div className="mt-0.5 text-[11px] font-medium text-red-700">{l.moderation.hold === "admin" ? "Held by ToLet Dhaka" : l.moderation.hold === "suspension" ? "Held: account suspended" : l.moderation.hold === "mandate" ? "Held: no owner permission" : "Held: agent paused"}</div>}
                     </td>
                     <td className={`${td} whitespace-nowrap text-ink-500`}>{timeAgo(l.updatedAt)}</td>
                     <td className={`${td} text-right`}>
@@ -174,12 +178,12 @@ export default async function AdminUser({ params }: { params: Promise<{ id: stri
             <dl className="mt-1 text-sm">
               <div className="kv">
                 <dt>Accounts</dt>
-                <dd>{isAdminUser ? "Admin only" : user.roles.includes("landlord") ? "Tenant and owner" : "Tenant"}</dd>
+                <dd>{isAdminUser ? "Admin only" : ["Tenant", user.roles.includes("landlord") && "owner", user.roles.includes("agent") && "agent"].filter(Boolean).join(", ")}</dd>
               </div>
               {!isAdminUser && (
                 <div className="kv">
                   <dt>Working in</dt>
-                  <dd>{user.activeRole === "landlord" ? "Owner account" : "Tenant account"}</dd>
+                  <dd>{user.activeRole === "landlord" ? "Owner account" : user.activeRole === "agent" ? "Agent account" : "Tenant account"}</dd>
                 </div>
               )}
               <div className="kv">
@@ -203,10 +207,15 @@ export default async function AdminUser({ params }: { params: Promise<{ id: stri
                   <dd className="num font-mono">{user.identity.nidLast4}</dd>
                 </div>
               )}
-              {user.isAgent && (
+              {agent && (
                 <div className="kv">
-                  <dt>Agency</dt>
-                  <dd>{user.agencyName || "Agent"}</dd>
+                  <dt>Agent</dt>
+                  <dd>
+                    <Link href={`/admin/agents?id=${id}`} className="text-brand-700 hover:underline">
+                      {agent.displayName}
+                    </Link>{" "}
+                    · {AGENT_STATUS[agent.status as AgentStatus]}
+                  </dd>
                 </div>
               )}
             </dl>

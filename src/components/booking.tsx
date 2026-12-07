@@ -91,7 +91,7 @@ export function BookingModal({ listingId, userName, onClose }: { listingId: stri
     const d = await res.json();
     setBusy(false);
     if (!res.ok) return toast.error(d.error);
-    toast.success("Request sent. The owner will confirm the time.");
+    toast.success("Request sent. You will be told when the time is confirmed.");
     router.push("/viewings");
     router.refresh();
   };
@@ -118,7 +118,7 @@ export function BookingModal({ listingId, userName, onClose }: { listingId: stri
             </div>
           )}
           <div>
-            <label className="label" htmlFor="bk-note">Note for the owner (optional)</label>
+            <label className="label" htmlFor="bk-note">Note (optional)</label>
             <input id="bk-note" className="input" maxLength={500} placeholder="e.g. I’ll come with my wife" value={note} onChange={(e) => setNote(e.target.value)} />
           </div>
           <Button type="submit" size="lg" className="w-full" disabled={!slot || busy}>

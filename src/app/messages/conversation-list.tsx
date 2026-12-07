@@ -4,6 +4,7 @@ import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { MessageCircle } from "lucide-react";
 import { cn } from "@/components/ui";
+import type { MemberMode } from "@/lib/account-mode";
 import { LEAD_STATUS, type LeadStatus } from "@/lib/constants";
 import { timeAgo } from "@/lib/format";
 
@@ -19,22 +20,23 @@ export type ConversationItem = {
   status: string;
 };
 
-export function ConversationList({ items, mode }: { items: ConversationItem[]; mode: "tenant" | "landlord" }) {
+export function ConversationList({ items, mode }: { items: ConversationItem[]; mode: MemberMode }) {
   const path = usePathname();
   const activeId = path.split("/")[2];
   const shown = items;
+  const handling = mode !== "tenant";
 
   return (
     <aside className={cn("flex min-h-0 flex-col border-r border-ink-100", activeId && "hidden md:flex")}>
       <div className="border-b border-ink-100 px-5 py-4">
-        <h1 className="text-lg font-semibold tracking-[-0.01em]">{mode === "landlord" ? "Enquiries" : "Messages"}</h1>
-        <p className="mt-0.5 text-[13px] text-ink-500">{mode === "landlord" ? "Tenants asking about your homes" : "Your chats with owners"}</p>
+        <h1 className="text-lg font-semibold tracking-[-0.01em]">{handling ? "Enquiries" : "Messages"}</h1>
+        <p className="mt-0.5 text-[13px] text-ink-500">{mode === "agent" ? "Tenants asking about homes you manage" : handling ? "Tenants asking about your homes" : "Your chats with owners and agents"}</p>
       </div>
       <div className="min-h-0 flex-1 overflow-y-auto">
         {shown.length === 0 ? (
           <div className="flex flex-col items-center px-6 py-16 text-center text-ink-500">
             <MessageCircle className="mb-3 h-8 w-8 text-ink-300" />
-            <p className="text-sm">{mode === "landlord" ? "No enquiries yet. Tenants’ messages about your homes appear here." : "No conversations yet. Message an owner from any listing page."}</p>
+            <p className="text-sm">{handling ? "No enquiries yet. Tenants’ messages about your listings appear here." : "No conversations yet. Send a message from any listing page."}</p>
           </div>
         ) : (
           shown.map((c) => (

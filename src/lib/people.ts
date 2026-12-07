@@ -19,7 +19,7 @@ export async function partyProfiles(ids: Id[], role: "tenant" | "landlord") {
   const unique = [...new Set(ids.map(String))];
   if (!unique.length) return new Map<string, PartyProfile>();
   const [users, counts] = await Promise.all([
-    User.find({ _id: { $in: unique } }).select("name agencyName createdAt phoneVerifiedAt identity.status").lean(),
+    User.find({ _id: { $in: unique } }).select("name createdAt phoneVerifiedAt identity.status").lean(),
     Tenancy.aggregate<{ _id: Types.ObjectId; n: number }>([{ $match: { [role]: { $in: unique.map((i) => new Types.ObjectId(i)) } } }, { $group: { _id: `$${role}`, n: { $sum: 1 } } }]),
   ]);
   const cMap = new Map(counts.map((c) => [String(c._id), c.n]));
@@ -28,7 +28,7 @@ export async function partyProfiles(ids: Id[], role: "tenant" | "landlord") {
       String(u._id),
       {
         id: String(u._id),
-        name: u.agencyName || u.name || (role === "tenant" ? "Tenant" : "Owner"),
+        name: u.name || (role === "tenant" ? "Tenant" : "Owner"),
         memberSince: new Date(u.createdAt as unknown as Date).toISOString(),
         phoneVerified: !!u.phoneVerifiedAt,
         identity: (u.identity?.status ?? "none") as IdentityStatus,

@@ -2,8 +2,7 @@ import { z } from "zod";
 import { authed, fail, handler, parseBody } from "@/lib/api";
 import { loadAgreementFor } from "@/lib/agreement-access";
 import { canonicalTerms, hashTerms, missingTerms } from "@/lib/agreements";
-import { postEvent } from "@/lib/conversations";
-import { Notification } from "@/lib/models";
+import { agreementEvent } from "@/lib/conversations";
 import { assertListingFree } from "@/lib/tenancy";
 
 const Body = z.object({
@@ -16,24 +15,20 @@ const Body = z.object({
  *   ▲               │
  *   └─withdraw──────┤
  * changes_requested ◀─request_changes
- * Any state before "executed" can be cancelled by either party.
+ * Any state before "executed" can be cancelled by anyone on it. Sending and withdrawing belong to whoever
+ * prepares it (the agent where there is one); accepting belongs to the tenant.
  */
 export const POST = handler(async (req, ctx: RouteContext<"/api/agreements/[id]/action">) => {
   const { id } = await ctx.params;
   const user = await authed();
   const { action, note } = await parseBody(req, Body);
-  const { a, role } = await loadAgreementFor(id, user);
-  const link = `/agreements/${a._id}`;
-  const actor = { id: user._id, role };
-  const event = async (text: string, title: string) => {
-    if (!a.tenant) return;
-    if (a.conversation) await postEvent(a.conversation, actor, text, { kind: "agreement", title, link });
-    else await Notification.create({ user: role === "landlord" ? a.tenant : a.landlord, audience: role === "landlord" ? "tenant" : "landlord", kind: "agreement", title, body: text, link });
-  };
+  const { a, role, manages } = await loadAgreementFor(id, user);
+  const preparer = a.agent ? "agent" : "owner";
+  const event = (text: string, title: string) => agreementEvent(a, { id: user._id, role }, text, title);
 
   switch (action) {
     case "send": {
-      if (role !== "landlord") fail(403, "Only the owner can send the agreement.");
+      if (!manages) fail(403, `Only the ${preparer} can send the agreement.`);
       if (!["draft", "changes_requested"].includes(a.status)) fail(409, "This agreement has already been sent.");
       if (!a.tenant) fail(400, "Choose the tenant before sending the agreement.");
       const missing = missingTerms(canonicalTerms(a.terms ?? {}));
@@ -47,18 +42,18 @@ export const POST = handler(async (req, ctx: RouteContext<"/api/agreements/[id]/
       break;
     }
     case "withdraw": {
-      if (role !== "landlord") fail(403, "Only the owner can withdraw the agreement.");
+      if (!manages) fail(403, `Only the ${preparer} can withdraw the agreement.`);
       if (a.status !== "sent") fail(409, "Only an agreement waiting for the tenant can be withdrawn.");
       a.status = "draft";
       a.events.push({ at: new Date(), by: user._id, action: "withdrawn", note });
       await a.save();
-      await event(`Withdrew agreement ${a.number} to make changes`, "The owner is updating your agreement");
+      await event(`Withdrew agreement ${a.number} to make changes`, `The ${preparer} is updating the agreement`);
       break;
     }
     case "request_changes": {
       if (role !== "tenant") fail(403, "Only the tenant can request changes.");
       if (a.status !== "sent") fail(409, "This agreement is not waiting for your review.");
-      if (note.length < 3) fail(400, "Tell the owner what you would like to change.");
+      if (note.length < 3) fail(400, `Tell the ${preparer} what you would like to change.`);
       a.status = "changes_requested";
       a.changeRequest = { note, at: new Date() };
       a.events.push({ at: new Date(), by: user._id, action: "changes_requested", note });

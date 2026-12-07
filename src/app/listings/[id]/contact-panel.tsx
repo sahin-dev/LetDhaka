@@ -10,7 +10,7 @@ import { SwitchAccountButton } from "@/components/account-switch";
 import { FavouriteButton } from "@/components/favourite-button";
 import { Modal } from "@/components/modal";
 import { Button, ButtonLink, cn } from "@/components/ui";
-import { ELIGIBILITY, ELIGIBILITY_KEYS, REPORT_REASONS, VIEWING_STATUS, type Eligibility, type ReportReason, type ViewingStatus } from "@/lib/constants";
+import { AGENT_ONLY_REASONS, ELIGIBILITY, ELIGIBILITY_KEYS, OWNER_ONLY_REASONS, REPORT_REASONS, VIEWING_STATUS, type Eligibility, type ReportReason, type ViewingStatus } from "@/lib/constants";
 import { formatBDT, formatPhone } from "@/lib/format";
 
 type Props = {
@@ -27,8 +27,15 @@ type Props = {
   callTo: string;
   eligibility: Eligibility[];
   signedIn: boolean;
-  isOwner: boolean;
-  viewer: "guest" | "tenant" | "landlord" | "admin";
+  /** Manages this listing: its agent, or the owner where there is no agent. */
+  isHandler: boolean;
+  /** Owns the home, but an agent manages it. */
+  isClientOwner: boolean;
+  handlerMode: "landlord" | "agent";
+  /** Null when the owner handles the listing. */
+  agentName: string | null;
+  charge: { rate: string; payer: string; amount: number; tenant: number; owner: number } | null;
+  viewer: "guest" | "tenant" | "landlord" | "agent" | "admin";
   saved: boolean;
   conversationId: string | null;
   userName: string;
@@ -46,7 +53,10 @@ const ordinal = (n: number) => {
 
 export function ContactPanel(p: Props) {
   const router = useRouter();
-  const renter = !p.isOwner && (p.viewer === "guest" || p.viewer === "tenant");
+  const involved = p.isHandler || p.isClientOwner;
+  const renter = !involved && (p.viewer === "guest" || p.viewer === "tenant");
+  const handler = p.agentName ? "agent" : "owner";
+  const base = p.handlerMode === "agent" ? "/agent" : "/dashboard";
   const [modal, setModal] = useState<null | "lead" | "report" | "visit">(null);
   const [phone, setPhone] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -111,12 +121,24 @@ export function ContactPanel(p: Props) {
           </div>
         </dl>
 
-        {p.isOwner && p.viewer === "tenant" ? (
-          <AccountNote title="This is your listing" body="Editing it and preparing agreements happen in your owner account.">
-            <SwitchAccountButton to="landlord" next={`/listings/${p.listingId}`} className="w-full" />
+        {p.charge && <Charge charge={p.charge} />}
+
+        {p.isHandler && p.viewer !== p.handlerMode && p.viewer !== "admin" ? (
+          <AccountNote title="This is your listing" body={`Editing it and preparing agreements happen in your ${p.handlerMode === "agent" ? "agent" : "owner"} account.`}>
+            <SwitchAccountButton to={p.handlerMode} next={`/listings/${p.listingId}`} className="w-full" />
           </AccountNote>
-        ) : !p.isOwner && p.viewer === "landlord" ? (
-          <AccountNote title="You are in your owner account" body="Booking viewings, messaging owners and saving homes happen in your tenant account.">
+        ) : p.isClientOwner ? (
+          <AccountNote title="An agent handles this home" body="Enquiries, visits and the draft agreement are done by your agent. You confirm the arrangement and sign the agreement.">
+            {p.viewer === "landlord" ? (
+              <ButtonLink href="/dashboard#agents" variant="secondary" className="w-full">
+                See the arrangement
+              </ButtonLink>
+            ) : (
+              <SwitchAccountButton to="landlord" next="/dashboard#agents" variant="secondary" className="w-full" />
+            )}
+          </AccountNote>
+        ) : !p.isHandler && (p.viewer === "landlord" || p.viewer === "agent") ? (
+          <AccountNote title={`You are in your ${p.viewer === "agent" ? "agent" : "owner"} account`} body="Booking viewings, sending enquiries and saving homes happen in your tenant account.">
             <SwitchAccountButton to="tenant" next={`/listings/${p.listingId}`} variant="secondary" className="w-full" />
           </AccountNote>
         ) : p.viewer === "admin" ? (
@@ -125,9 +147,9 @@ export function ContactPanel(p: Props) {
               Back to admin console
             </ButtonLink>
           </AccountNote>
-        ) : p.isOwner ? (
+        ) : p.isHandler ? (
           <div className="mt-5 space-y-2">
-            <ButtonLink href={`/dashboard/listings/${p.listingId}/edit`} variant="dark" className="w-full">
+            <ButtonLink href={`${base}/listings/${p.listingId}/edit`} variant="dark" className="w-full">
               Edit listing
             </ButtonLink>
             <ButtonLink href={`/agreements/new?listing=${p.listingId}`} variant="secondary" className="w-full">
@@ -165,7 +187,7 @@ export function ContactPanel(p: Props) {
               </ButtonLink>
             ) : (
               <Button variant="secondary" size="lg" className="w-full" onClick={() => (p.signedIn ? setModal("lead") : requireLogin())}>
-                <MessageSquare className="h-4 w-4" /> Message the owner
+                <MessageSquare className="h-4 w-4" /> Message the {handler}
               </Button>
             )}
             {p.allowCall &&
@@ -178,7 +200,7 @@ export function ContactPanel(p: Props) {
                   <Phone className="h-4 w-4" /> Show phone number
                 </Button>
               ))}
-            <p className="pt-1 text-center text-xs text-ink-500">{p.allowCall ? `Takes calls ${p.callFrom}–${p.callTo}` : "This owner prefers messages"}</p>
+            <p className="pt-1 text-center text-xs text-ink-500">{p.allowCall ? `Takes calls ${p.callFrom}–${p.callTo}` : `This ${handler} prefers messages`}</p>
           </div>
         )}
       </div>
@@ -221,7 +243,7 @@ export function ContactPanel(p: Props) {
 
       {modal === "lead" && <LeadModal {...p} onClose={() => setModal(null)} />}
       {modal === "visit" && <BookingModal listingId={p.listingId} userName={p.userName} onClose={() => setModal(null)} />}
-      {modal === "report" && <ReportModal listingId={p.listingId} onClose={() => setModal(null)} />}
+      {modal === "report" && <ReportModal listingId={p.listingId} agented={!!p.agentName} onClose={() => setModal(null)} />}
     </div>
   );
 }
@@ -229,6 +251,7 @@ export function ContactPanel(p: Props) {
 
 function LeadModal(p: Props & { onClose: () => void }) {
   const router = useRouter();
+  const handler = p.agentName ? "agent" : "owner";
   const nextMonth = new Date();
   nextMonth.setMonth(nextMonth.getMonth() + 1);
   const [form, setForm] = useState({
@@ -261,14 +284,17 @@ function LeadModal(p: Props & { onClose: () => void }) {
     const data = await res.json();
     setBusy(false);
     if (!res.ok) return toast.error(data.error);
-    toast.success("Message sent to the owner");
+    toast.success(`Message sent to the ${handler}`);
     router.push(`/messages/${data.conversationId}`);
   };
 
   return (
-    <Modal title="Message the owner" onClose={p.onClose}>
+    <Modal title={p.agentName ? `Message ${p.agentName}` : "Message the owner"} onClose={p.onClose}>
       <form onSubmit={submit} className="space-y-4">
-        <p className="text-sm text-ink-500">Owners reply faster when they know who is moving in. Your phone number stays private.</p>
+        <p className="text-sm text-ink-500">
+          {p.agentName ? "The agent answers for the owner." : "Owners reply faster when they know who is moving in."} Your phone number stays private.
+        </p>
+        {p.charge && <Charge charge={p.charge} />}
         {!p.userName && (
           <div>
             <label className="label" htmlFor="lead-name">Your name</label>
@@ -299,7 +325,7 @@ function LeadModal(p: Props & { onClose: () => void }) {
         </div>
         {mismatch && (
           <div className="flex gap-2 rounded-lg bg-amber-50 p-3 text-sm text-amber-900">
-            <Info className="mt-0.5 h-4 w-4 shrink-0" /> The owner has listed this home for {p.eligibility.map((e) => ELIGIBILITY[e].toLowerCase()).join(", ")}.
+            <Info className="mt-0.5 h-4 w-4 shrink-0" /> This home is listed for {p.eligibility.map((e) => ELIGIBILITY[e].toLowerCase()).join(", ")}.
           </div>
         )}
         <div>
@@ -314,7 +340,10 @@ function LeadModal(p: Props & { onClose: () => void }) {
           </div>
         </div>
         <div className="flex gap-2 rounded-lg bg-ink-50 p-3 text-xs text-ink-600">
-          <ShieldAlert className="h-4 w-4 shrink-0 text-ink-500" /> Never pay an advance or booking fee before you visit the home and see the owner’s documents.
+          <ShieldAlert className="h-4 w-4 shrink-0 text-ink-500" />
+          {handler === "agent"
+            ? "Pay nothing for visits or booking. The agent’s charge is due only after you and the owner sign the agreement."
+            : "Never pay an advance or booking fee before you visit the home and see the owner’s documents."}
         </div>
         <Button type="submit" size="lg" className="w-full" disabled={busy}>
           {busy ? "Sending…" : "Send message"}
@@ -324,7 +353,23 @@ function LeadModal(p: Props & { onClose: () => void }) {
   );
 }
 
-function ReportModal({ listingId, onClose }: { listingId: string; onClose: () => void }) {
+/** The agent's charge in taka, shown before the first message. */
+function Charge({ charge }: { charge: NonNullable<Props["charge"]> }) {
+  return (
+    <div className="mt-4 rounded-lg border border-blue-200 bg-blue-50 px-4 py-3 text-sm text-blue-950">
+      <div className="flex items-baseline justify-between gap-3">
+        <span className="font-medium">Agent’s charge</span>
+        <span className="num font-semibold">{formatBDT(charge.amount)}</span>
+      </div>
+      <p className="mt-1 text-[13px] leading-relaxed">
+        {charge.rate}, {charge.payer}. {charge.tenant ? <>As the tenant you would pay <b className="num">{formatBDT(charge.tenant)}</b>, only after the agreement is signed.</> : "The tenant pays nothing to the agent."}
+      </p>
+    </div>
+  );
+}
+
+function ReportModal({ listingId, agented, onClose }: { listingId: string; agented: boolean; onClose: () => void }) {
+  const hidden: readonly string[] = agented ? OWNER_ONLY_REASONS : AGENT_ONLY_REASONS;
   const [reason, setReason] = useState<ReportReason>("rented");
   const [details, setDetails] = useState("");
   const [busy, setBusy] = useState(false);
@@ -345,7 +390,7 @@ function ReportModal({ listingId, onClose }: { listingId: string; onClose: () =>
   return (
     <Modal title="Report this listing" onClose={onClose}>
       <form onSubmit={submit} className="space-y-2">
-        {(Object.keys(REPORT_REASONS) as ReportReason[]).map((k) => (
+        {(Object.keys(REPORT_REASONS) as ReportReason[]).filter((k) => !hidden.includes(k)).map((k) => (
           <label key={k} className={cn("flex cursor-pointer items-center gap-3 rounded-lg border px-4 py-3 text-[15px] transition", reason === k ? "border-ink-900 bg-ink-50" : "border-ink-200 hover:bg-ink-50")}>
             <input type="radio" name="reason" className="accent-brand-700" checked={reason === k} onChange={() => setReason(k)} />
             {REPORT_REASONS[k]}

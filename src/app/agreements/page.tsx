@@ -5,6 +5,7 @@ import { requireMember } from "@/lib/auth";
 import { AGREEMENT_STATUS, type AgreementStatus } from "@/lib/constants";
 import { formatBDT, timeAgo } from "@/lib/format";
 import { Agreement, Listing } from "@/lib/models";
+import { agreementRole, managesAgreement } from "@/lib/roles-on-record";
 
 export const metadata: Metadata = { title: "Agreements" };
 
@@ -19,10 +20,18 @@ const TONE: Record<AgreementStatus, "brand" | "amber" | "neutral" | "red" | "blu
 
 export default async function AgreementsPage() {
   const { user, mode } = await requireMember("/agreements");
-  const items = await Agreement.find(mode === "landlord" ? { landlord: user._id } : { tenant: user._id, status: { $ne: "draft" } })
+  // An agent's draft is not shown to the owner until it is sent.
+  const filter =
+    mode === "agent"
+      ? { agent: user._id }
+      : mode === "landlord"
+        ? { landlord: user._id, $or: [{ agent: null }, { status: { $ne: "draft" } }] }
+        : { tenant: user._id, status: { $ne: "draft" } };
+  const preparing = mode !== "tenant";
+  const items = await Agreement.find(filter)
     .sort({ updatedAt: -1 })
     .limit(100)
-    .select("number status listing landlord tenant terms.landlordName terms.tenantName terms.monthlyRent terms.startDate updatedAt signatures.party")
+    .select("number status listing landlord tenant agent terms.landlordName terms.tenantName terms.monthlyRent terms.startDate updatedAt signatures.party")
     .lean();
   const listings = await Listing.find({ _id: { $in: items.map((a) => a.listing) } }).select("title").lean();
   const lMap = new Map(listings.map((l) => [String(l._id), l.title]));
@@ -32,32 +41,34 @@ export default async function AgreementsPage() {
       <PageHeader
         title="Rental agreements"
         subtitle={
-          mode === "landlord"
-            ? "Prepare an agreement for a tenant, send it for review, and sign with a code sent to your phone. Once both sign, the text is locked and the home is marked as rented."
-            : "Agreements owners have sent you. Review the terms, ask for changes, and sign with a code sent to your phone."
+          mode === "agent"
+            ? "Prepare agreements for the homes you manage. The owner and the tenant sign; you cannot sign for either."
+            : mode === "landlord"
+              ? "Prepare an agreement for a tenant, send it for review, and sign with a code sent to your phone. Once both sign, the text is locked and the home is marked as rented."
+              : "Agreements sent to you. Review the terms, ask for changes, and sign with a code sent to your phone."
         }
-        actions={mode === "landlord" ? <ButtonLink href="/agreements/new" variant="dark">Prepare an agreement</ButtonLink> : undefined}
+        actions={preparing ? <ButtonLink href="/agreements/new" variant="dark">Prepare an agreement</ButtonLink> : undefined}
       />
       <div className="mt-8">
         {items.length === 0 ? (
           <EmptyState
             title="No agreements yet"
             body={
-              mode === "landlord"
+              preparing
                 ? "Prepare one from the dashboard or from a chat with a tenant."
-                : "When an owner sends you an agreement to review, it appears here."
+                : "When an agreement is sent to you for review, it appears here."
             }
           />
         ) : (
           <ul className="divide-y divide-ink-100 rounded-xl border border-ink-200 bg-white">
             {items.map((a) => {
-              const asLandlord = String(a.landlord) === String(user._id);
-              const mySig = (a.signatures as { party: string }[] | undefined)?.some((s) => s.party === (asLandlord ? "landlord" : "tenant"));
+              const role = agreementRole(a, user._id)!;
+              const mySig = (a.signatures as { party: string }[] | undefined)?.some((s) => s.party === role);
               const st = a.status as AgreementStatus;
               const action =
-                (st === "sent" && !asLandlord && "Review needed") ||
-                (st === "changes_requested" && asLandlord && "Tenant asked for changes") ||
-                (st === "signing" && !mySig && "Your signature needed") ||
+                (st === "sent" && role === "tenant" && "Review needed") ||
+                (st === "changes_requested" && managesAgreement(a, role) && "Tenant asked for changes") ||
+                (st === "signing" && role !== "agent" && !mySig && "Your signature needed") ||
                 null;
               return (
                 <li key={String(a._id)}>
@@ -70,7 +81,7 @@ export default async function AgreementsPage() {
                         </StatusDot>
                       </div>
                       <div className="mt-1 truncate text-sm text-ink-800">
-                        {lMap.get(String(a.listing)) ?? "Listing removed"} · {asLandlord ? `Tenant: ${a.terms?.tenantName || "—"}` : `Owner: ${a.terms?.landlordName || "—"}`}
+                        {lMap.get(String(a.listing)) ?? "Listing removed"} · {role === "tenant" ? `Owner: ${a.terms?.landlordName || "—"}` : `Tenant: ${a.terms?.tenantName || "—"}`}
                       </div>
                     </div>
                     <div className="text-right text-sm">

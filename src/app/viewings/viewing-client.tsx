@@ -71,7 +71,7 @@ export function ViewingActions(v: ViewingCardActions) {
           Reschedule
         </Button>
       )}
-      {v.role === "landlord" && v.status === "confirmed" && v.started && (
+      {v.role === "landlord" && ((v.status === "confirmed" && v.started) || v.status === "ended") && (
         <Button size="sm" variant="secondary" onClick={() => act("complete")} disabled={busy}>
           Mark as done
         </Button>
@@ -147,7 +147,7 @@ export function ViewingSettingsForm({ listingId, initial }: { listingId: string;
           </button>
         ))}
       </div>
-      <div className="grid grid-cols-3 gap-2">
+      <div className="grid grid-cols-2 gap-2">
         <label className="text-xs text-ink-500">
           From
           <input type="time" className="input mt-1 h-10" value={s.from} onChange={(e) => setS({ ...s, from: e.target.value })} />
@@ -156,8 +156,8 @@ export function ViewingSettingsForm({ listingId, initial }: { listingId: string;
           To
           <input type="time" className="input mt-1 h-10" value={s.to} onChange={(e) => setS({ ...s, to: e.target.value })} />
         </label>
-        <label className="text-xs text-ink-500">
-          Slot
+        <label className="col-span-2 text-xs text-ink-500">
+          Slot length
           <select className="input mt-1 h-10" value={s.slotMinutes} onChange={(e) => setS({ ...s, slotMinutes: Number(e.target.value) })}>
             {[15, 30, 45, 60].map((m) => (
               <option key={m} value={m}>

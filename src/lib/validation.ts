@@ -55,6 +55,20 @@ export const ListingInput = z
 
 export type ListingInputT = z.infer<typeof ListingInput>;
 
+export const AgentFeeInput = z.object({
+  type: z.enum(["fixed", "percent"]),
+  value: z.number().int().min(0).max(2_000_000),
+  payer: z.enum(["tenant", "owner", "split"]),
+  tenantPortion: z.number().int().min(0).max(100).default(50),
+});
+
+/** What an agent adds to a listing: their charge and, when creating it, who the owner is. */
+export const AgentListingExtra = z.object({
+  agentFee: AgentFeeInput,
+  ownerName: z.string().trim().min(2, "Enter the owner’s name").max(80),
+  ownerPhone: z.string().trim().min(6).max(20),
+});
+
 export function toListingFields(v: ListingInputT) {
   const { lat, lng, allowCall, callFrom, callTo, availableFrom, ...rest } = v;
   return {

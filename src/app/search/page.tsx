@@ -67,8 +67,19 @@ export default async function SearchPage({ searchParams }: PageProps<"/search">)
     });
   }
 
+  // Radius search: the map shows every home inside the circle, not just the current page.
+  let mapPoints: { id: string; lat: number; lng: number; price: number; title: string }[] | undefined;
+  if (f.near) {
+    const all = await Listing.find(query).sort(sortSpec("recommended")).limit(300).lean<ListingDoc[]>();
+    mapPoints = all.map((d) => {
+      const l = toDTO(d);
+      return { id: l.id, lat: l.lat, lng: l.lng, price: l.rent, title: l.title };
+    });
+  }
+
   return (
     <SearchView
+      mapPoints={mapPoints}
       filters={{ ...f, page }}
       title={describeFilters(f)}
       items={items}

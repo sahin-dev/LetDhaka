@@ -1,6 +1,6 @@
 # ToLet Dhaka — MVP
 
-A rental marketplace for Dhaka. Building owners post To-Let listings in a few minutes. Tenants get a search and a personalized feed based on location, budget and household type. It implements the **Must (MVP)** requirements from the SRS (*SRS — Dhaka To-Let Platform*).
+A rental marketplace for Dhaka. Building owners post To-Let listings in a few minutes, or let an approved agent handle the home for them. Tenants get a search and a personalized feed based on location, budget and household type. It implements the **Must (MVP)** requirements from the SRS (*SRS — Dhaka To-Let Platform*).
 
 Stack: **Next.js 16 (App Router, Turbopack) · MongoDB + Mongoose · Tailwind CSS v4 · Leaflet/OpenStreetMap · zod · jose**.
 
@@ -21,6 +21,7 @@ You log in with a phone number and an OTP. In development the OTP is shown on th
 |---|---|---|
 | Tenant | 01711000002 | *For you* feed, saved homes and searches, chat with an owner, a confirmed visit in *Viewings* |
 | Landlord | 01711000001 | Dashboard with one listing in each state, posting wizard, leads, a viewing request to answer, *Prepare rental agreement* from the chat with Tanvir |
+| Agent | 01711000007 | Habib Properties: agent dashboard, homes managed for two owners, enquiries, earnings |
 | Admin | 01700000000 | Admin console: an overdue scam report and flagged chat message from Kamal Hossain, listings, users, the activity log |
 
 Any other valid BD mobile number creates a new account.
@@ -34,6 +35,16 @@ Any other valid BD mobile number creates a new account.
 | `npm run seed` | Drop the database and reload the demo data (run while `dev` is running, or with `MONGODB_URI`) |
 | `npm run build` / `npm start` | Production build and server |
 | `npm run typecheck` / `npm run lint` | `tsc --noEmit` / ESLint |
+| `npm run test:e2e` | End-to-end checks in `tests/e2e/`. Needs `npm run dev` running; writes to the local database and cleans up |
+
+## Deploying
+
+1. Set `MONGODB_URI` and `SESSION_SECRET` (the server will not start without them), plus the other variables in `.env.example`. It logs the ones still missing.
+2. Either `npm run build && npm start`, or build the container: `docker build --build-arg NEXT_PUBLIC_SITE_URL=https://your.domain -t tolet-dhaka .`
+3. Put it behind an HTTPS reverse proxy that sets `X-Real-IP` or overwrites `X-Forwarded-For`; the per-IP limits rely on it.
+4. Point the uptime monitor at `/api/health`.
+
+Before real users: connect an SMS gateway (`lib/sms.ts`) and back up the database, which also holds the uploaded photos.
 
 ## Environment
 
@@ -45,12 +56,15 @@ Copy `.env.example` to `.env.local`. Every variable is optional in development.
 | `SESSION_SECRET` | **Required in production.** 32+ random characters; signs the session cookie. |
 | `ADMIN_PHONES` | Comma-separated `+8801…` numbers that get the admin role when they log in. |
 | `SMS_PROVIDER_URL`, `SMS_API_KEY`, `SMS_SENDER_ID` | SMS gateway for OTPs. When unset, the code is logged and shown on screen (dev only). |
+| `SMS_LOG_ONLY` | Without a gateway, production refuses to send codes. Set `true` on staging only, to write them to the server log instead. |
 | `AUTO_SEED` | Seed an empty database on first connect. Defaults to on in dev and off in production. |
-| `FREE_LISTING_LIMIT` | Active listings allowed per owner on the free plan (default 3; agents are unlimited). |
+| `FREE_LISTING_LIMIT` | Active listings allowed per owner on the free plan (default 3). Homes listed by approved agents do not count. |
+| `AGENT_FEE_MAX_PERCENT` | Highest charge an agent may set, as a percentage of one month's rent (default 100). |
 | `AGREEMENT_SEAL_SECRET` | Key for the HMAC seal on signed agreements. Falls back to `SESSION_SECRET`. Set it once and never rotate it without re-sealing, or old agreements will fail verification. |
 | `PAYMENT_PROVIDER` | Set when a real gateway (SSLCommerz, bKash) is wired into `lib/payments.ts`. Without it, ToLet Plus checkout is a free demo in development and disabled in production. `ALLOW_DEMO_PAYMENTS=true` forces demo mode (staging only). |
 | `NEXT_PUBLIC_SITE_URL` | Public URL of the site, used in metadata, `robots.txt` and `sitemap.xml`. Set it in production. |
 | `IDENTITY_SECRET` | Key that encrypts National ID numbers. Falls back to `SESSION_SECRET`. Set it once; rotating it makes stored numbers unreadable to admins. |
+| `SUPPORT_CONTACT` | Email or phone shown on `/terms` and `/privacy`. Set it in production: the privacy page invites requests. |
 | `ALLOWED_ORIGINS` | Extra origins allowed to make cookie-authenticated API calls. Same-origin requests are always allowed; other browser origins get 403 (CSRF protection). |
 
 ## What's in the MVP
@@ -74,7 +88,7 @@ Copy `.env.example` to `.env.local`. Every variable is optional in development.
 
 ## Viewings, agreements and private reviews
 
-**Viewings** (`/viewings`). Each listing has weekly viewing hours (days, time window, slot length in Dhaka time). Tenants book a free slot from the listing page or the chat. The owner confirms, declines or suggests another time, and the tenant accepts. Each step is posted in the chat as a system message, and confirming moves the lead to *Visit scheduled*.
+**Viewings** (`/viewings`). Each listing has weekly viewing hours (days, time window, slot length in Dhaka time). Tenants book a free slot from the listing page or the chat. The owner confirms, declines or suggests another time, and the tenant accepts. Each step is posted in the chat as a system message, and confirming moves the lead to *Visit scheduled*. After the time passes, the owner can still mark a confirmed visit done.
 
 **Viewing queue.** Tenants see how many people have an open viewing request for a home and their own place in line (ordered by when each person first asked), on the listing page and in Viewings. Owners see the same count per listing on the dashboard.
 
@@ -102,7 +116,7 @@ Signed agreements can be printed or saved as PDF. The template is not legal advi
 
 ## Accounts: tenant, owner and admin
 
-One login (one mobile number) has a **tenant account** and, once opened, an **owner account**. The person works in one at a time and switches from the account menu; the choice is saved on the user (`activeRole`). **Admin accounts are admin-only**: they see only the admin console and cannot switch.
+One login (one mobile number) has a **tenant account**, once opened an **owner account**, and once approved an **agent account**. The person works in one at a time and switches from the account menu; the choice is saved on the user (`activeRole`). **Admin accounts are admin-only**: they see only the admin console and cannot switch.
 
 - `lib/account-mode.ts` defines the accounts. `modeOf(user)` returns `admin` for any user with the admin role, otherwise the saved tenant or owner choice.
 - Pages: `requireMode("tenant" | "landlord" | "admin", path)` for single-account pages, `requireMember` for pages both have (messages, viewings, agreements, profile), and `requireSide` for a record the user is a party to. Opening a page from the other account goes to `/switch`, which explains the change and switches with one tap.
@@ -110,6 +124,17 @@ One login (one mobile number) has a **tenant account** and, once opened, an **ow
 - Shared pages show one side only. The owner inbox is titled "Enquiries", viewings and agreements are filtered, and each account sees only its own plan.
 - Every notification has an `audience` (`tenant`, `landlord` or `any`). The bell shows the current account's notifications and counts the other account's unread ones on the switcher. Notifications created before this change are tagged once, at startup, by `lib/migrations.ts`.
 - Demo logins: Rahim (01711000001) opens in his owner account, Tanvir (01711000002) in his tenant account, and the admin (01700000000) is admin-only.
+
+## Agents
+
+Anyone with a verified phone and National ID can apply at `/become-agent`; agencies also give a trade licence. An admin approves all or some of the areas applied for. The approved person gets a separate **agent account** (`/agent`). The design and the decisions behind it are in [docs/agent-feature-guideline.md](docs/agent-feature-guideline.md).
+
+- **Areas.** An agent can list, edit, resume or renew a home only in an approved area. The server checks it, not just the form.
+- **Owner permission.** The agent enters the owner's name and mobile. The owner signs in with a code, sees the home and the charge, and confirms or declines at `/mandates/[id]`. Nothing goes live before that. Moving the home or raising the owner's share asks them again. The owner can end the arrangement at any time.
+- **Contact only through the agent.** Enquiries, chat, phone reveal and viewings go to the agent. The owner sees counts, not chats, and their number is not shown to tenants while the arrangement lasts.
+- **Charge.** Fixed, or a percentage of one month's rent, paid by the tenant, the owner or both, up to a platform maximum. It is shown before contact, fixed for each enquiry at the first message, written into the signed agreement and turned into one *charge record* (`/settlements/[id]`) when both sides have signed. Payments are made directly and confirmed by the agent; either side can dispute and an admin decides.
+- **After move-in** the tenancy, rent and receipts are between the owner and the tenant.
+- **Who handles a record.** Listings, chats, viewings and agreements carry a nullable `agent`; the person handling it is the agent where there is one, otherwise the owner. Use `lib/roles-on-record.ts` instead of comparing ids inline.
 
 ## Admin console
 
@@ -121,8 +146,11 @@ One login (one mobile number) has a **tenant account** and, once opened, an **ow
 | Listing review | Flagged listings, oldest first, with the owner's track record (earlier rejections, reports on their listings, ID status). Approve, or reject with a reason |
 | Reports | Open reports grouped by listing, scam reports first. One decision (dismiss, pause or remove) closes every report on the listing, and each reporter hears the outcome |
 | ID checks | Card photos and details, with a warning when the account name differs from the card. The NID number is masked; **Show** decrypts it and writes the view to the activity log |
-| Flagged messages | Only the flagged chat message, with the trigger words highlighted. Mark it a false alarm, or suspend the sender |
-| Listings | Search every listing by title, road, owner phone or ID, and filter by status (including *Held*) and area. Pause, take down or reinstate |
+| Flagged messages | Only the flagged chat message, with the trigger words highlighted. Phone numbers typed in agent chats appear here too, without warning either side. Mark it a false alarm, or suspend the sender |
+| Agent applications | Documents, ID status and history. Approve some or all areas, ask for more, or reject with a reason |
+| Agent charges | Disputed charges: uphold, lower, waive or void, with a reason everyone on the charge sees |
+| Agents | Areas, area requests, record of owner refusals, reports and disputes. Suspend, restore or withdraw approval |
+| Listings | Search every listing by title, road, owner or agent phone, or ID, and filter by status (including *Held*) and area. Pause, take down or reinstate |
 | Users | Search members by name or phone, and filter by account, status and ID status. A member page shows activity, reports, listings, reviews, subscriptions and admin history, with suspend and restore |
 | Reviews | Hide a review that breaks the rules, or restore it. Hidden reviews no longer count towards ratings |
 | Activity log | Every admin decision with who, when, what and the reason, filterable by type and admin |
@@ -149,6 +177,8 @@ Rules the console enforces:
 - `GET /api/health` returns 200 when the app can reach MongoDB, for the load balancer or uptime monitor.
 - Security headers (frame denial, nosniff, referrer policy, permissions policy, HSTS in production) are set in `next.config.ts`; API responses are `no-store`.
 - Wire a payment gateway into `lib/payments.ts` before selling ToLet Plus.
+- Have a lawyer review `/terms` and `/privacy`. They describe what the code does but are not legal advice, and there is no self-service account deletion yet.
+- Set `SUPPORT_CONTACT`.
 - Move photos from GridFS to object storage (S3/R2) when traffic grows.
 
 ## Architecture
@@ -183,7 +213,7 @@ scripts/dev.mjs        starts a local MongoDB when MONGODB_URI is unset, then `n
 - Bangla UI toggle. Bangla area names and search already work.
 - Real-time chat over WebSockets. The MVP polls every 4 seconds.
 - NID / eKYC verification for owners, and masked calling.
-- A real payment gateway for ToLet Plus (the adapter is in `lib/payments.ts`), boosted listings and agent subscriptions.
+- A real payment gateway for ToLet Plus (the adapter is in `lib/payments.ts`), boosted listings, online payment of agent charges, public agent reviews, agency team members and agent subscriptions.
 - Calendar invites and SMS reminders before viewings.
 - Production SMS gateway wiring. The adapter exists in `lib/sms.ts`.
 - Building → unit modelling for owners with many flats.

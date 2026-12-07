@@ -1,5 +1,6 @@
 "use client";
 
+import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useEffect, useRef, useState } from "react";
 import { ArrowLeft, KeyRound, ShieldCheck, Smartphone } from "lucide-react";
@@ -9,6 +10,7 @@ import { Button } from "@/components/ui";
 const DEMOS = [
   { label: "Tenant", phone: "01711000002", hint: "Tanvir, has preferences and a chat" },
   { label: "Owner", phone: "01711000001", hint: "Rahim, owns 4 listings; opens in his owner account" },
+  { label: "Agent", phone: "01711000007", hint: "Habib Properties, manages homes for owners" },
   { label: "Admin", phone: "01700000000", hint: "Moderation console" },
 ];
 
@@ -112,7 +114,9 @@ export function LoginForm({ next, showDemo }: { next: string; showDemo: boolean 
             <Button type="submit" size="lg" className="mt-5 w-full" disabled={busy || phone.replace(/\D/g, "").length < 10}>
               {busy ? "Sending code…" : "Send code"}
             </Button>
-            <p className="mt-4 text-center text-xs text-ink-500">By continuing you agree to the terms of use and privacy policy.</p>
+            <p className="mt-4 text-center text-xs text-ink-500">By continuing you agree to the{" "}
+              <Link href="/terms" target="_blank" className="underline underline-offset-2 hover:text-ink-900">terms of use</Link> and{" "}
+              <Link href="/privacy" target="_blank" className="underline underline-offset-2 hover:text-ink-900">privacy policy</Link>.</p>
           </form>
         )}
 

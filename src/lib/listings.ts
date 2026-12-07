@@ -3,7 +3,9 @@ import type { Types } from "mongoose";
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 export type MongoQuery = Record<string, any>;
 import { AREAS, distanceKm, getArea, searchAreas, commuteMinutes } from "./areas";
+import { plainFee, type AgentFee } from "./fees";
 import {
+  AGENT_PIN_KM,
   ELIGIBILITY,
   FACILITIES,
   LISTING_LIFETIME_DAYS,
@@ -25,7 +27,6 @@ export type { SearchFilters, SortKey } from "./filters";
 
 export type ListingDTO = {
   id: string;
-  ownerId: string;
   status: ListingStatus;
   title: string;
   description: string;
@@ -65,13 +66,17 @@ export type ListingDTO = {
   allowCall: boolean;
   callFrom: string;
   callTo: string;
+  /** Managed by an approved agent, who is then the only person a tenant deals with. */
   isAgent: boolean;
+  agentFee: AgentFee | null;
   stats: { views: number; saves: number; leads: number };
   qualityScore: number;
   flags?: string[];
   moderationNote?: string;
   /** Taken down by ToLet Dhaka: the owner cannot resume it, only edit it for review. */
   held?: boolean;
+  /** Why the listing is held: "admin", "agent" or "mandate". */
+  hold?: string | null;
   publishedAt: string | null;
   expiresAt: string | null;
   createdAt: string;
@@ -93,7 +98,6 @@ export function toDTO(l: ListingDoc, opts: { privileged?: boolean } = {}): Listi
   const pos = opts.privileged ? { lat, lng } : approximate(id, lat, lng);
   return {
     id,
-    ownerId: String(l.owner),
     status: l.status as ListingStatus,
     title: l.title,
     description: l.description,
@@ -133,10 +137,11 @@ export function toDTO(l: ListingDoc, opts: { privileged?: boolean } = {}): Listi
     allowCall: l.contact?.allowCall ?? true,
     callFrom: l.contact?.callFrom ?? "09:00",
     callTo: l.contact?.callTo ?? "21:00",
-    isAgent: l.isAgent,
+    isAgent: !!l.agent,
+    agentFee: l.agent ? plainFee(l.agentFee) : null,
     stats: { views: l.stats?.views ?? 0, saves: l.stats?.saves ?? 0, leads: l.stats?.leads ?? 0 },
     qualityScore: l.qualityScore,
-    ...(opts.privileged ? { flags: l.moderation?.flags ?? [], moderationNote: l.moderation?.note ?? "", held: !!l.moderation?.hold } : {}),
+    ...(opts.privileged ? { flags: l.moderation?.flags ?? [], moderationNote: l.moderation?.note ?? "", held: !!l.moderation?.hold, hold: l.moderation?.hold ?? null } : {}),
     publishedAt: l.publishedAt ? new Date(l.publishedAt).toISOString() : null,
     expiresAt: l.expiresAt ? new Date(l.expiresAt).toISOString() : null,
     createdAt: new Date(l.createdAt).toISOString(),
@@ -162,7 +167,7 @@ export function buildQuery(f: SearchFilters): MongoQuery {
   if (f.for) q.$or = [{ eligibility: f.for }, { eligibility: { $size: 0 } }];
   if (f.facilities.length) q.facilities = { $all: f.facilities };
   if (f.furnished) q.furnishing = { $in: ["semi", "furnished"] };
-  if (f.ownerOnly) q.isAgent = false;
+  if (f.ownerOnly) q.agent = null;
   if (f.pets) q.petsAllowed = true;
   if (f.availableBy) {
     const [y, m] = f.availableBy.split("-").map(Number);
@@ -310,6 +315,16 @@ export async function moderationFlags(l: ListingDoc): Promise<string[]> {
     if (l.totalMonthlyCost < median * 0.35 || l.totalMonthlyCost > median * 3) flags.push("price_outlier");
   }
 
+  if (l.agent) {
+    const area = getArea(l.area);
+    const [lng, lat] = (l.location?.coordinates ?? []) as number[];
+    if (area && lat && distanceKm(area, { lat, lng }) > AGENT_PIN_KM) flags.push("pin_far");
+    if (l.road && l.houseNo) {
+      const same = await Listing.exists({ _id: { $ne: l._id }, area: l.area, road: l.road, houseNo: l.houseNo, floor: l.floor, status: { $in: ["live", "pending", "awaiting_owner"] } });
+      if (same) flags.push("possible_duplicate");
+    }
+  }
+
   const hashes = l.images.map((i) => i.hash).filter(Boolean);
   if (hashes.length) {
     const dup = await Listing.exists({ owner: { $ne: l.owner }, "images.hash": { $in: hashes } });
@@ -325,6 +340,8 @@ export const FLAG_LABELS: Record<string, string> = {
   duplicate_photos: "Photos used by another owner's listing",
   reported_rented: "Reported as already rented",
   resubmitted: "Edited after a moderator rejected or took it down",
+  pin_far: "Agent listing: map pin is far from the chosen area",
+  possible_duplicate: "Another listing has the same area, road, house and floor",
 };
 
 export function goLive(l: { status?: string; publishedAt?: Date | null; expiresAt?: Date | null; confirmedAt?: Date | null }) {

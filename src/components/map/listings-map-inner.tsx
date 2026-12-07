@@ -38,22 +38,53 @@ function FitBounds({ points }: { points: MapPoint[] }) {
   return null;
 }
 
-/** Map of listings with price pins. */
+export type MapRadius = { lat: number; lng: number; km: number; onMove: (lat: number, lng: number) => void };
+
+const CIRCLE_STYLE = { color: "#146556", fillColor: "#259b80", fillOpacity: 0.12, weight: 2, dashArray: "6 6" };
+
+/** Search circle: draggable centre, redrawn as the radius changes; clicking the map moves the centre. */
+function RadiusLayer({ lat, lng, km, onMove }: MapRadius) {
+  const map = useMap();
+  useMapEvents({ click: (e) => onMove(e.latlng.lat, e.latlng.lng) });
+  useEffect(() => {
+    const bounds = L.circle([lat, lng], { radius: km * 1000 }).getBounds();
+    map.fitBounds(bounds, { padding: [32, 32], animate: true });
+  }, [lat, lng, km, map]);
+  const handlers = useMemo(
+    () => ({
+      dragend(e: L.LeafletEvent) {
+        const p = (e.target as L.Marker).getLatLng();
+        onMove(p.lat, p.lng);
+      },
+    }),
+    [onMove],
+  );
+  return (
+    <>
+      <Circle center={[lat, lng]} radius={km * 1000} pathOptions={CIRCLE_STYLE} interactive={false} />
+      <Marker position={[lat, lng]} draggable icon={dotIcon} eventHandlers={handlers} zIndexOffset={2000} />
+    </>
+  );
+}
+
+/** Map of listings with price pins, optionally with a radius-search circle. */
 export function ListingsMapInner({
   points,
   activeId,
+  radius,
   onSelect,
   onHover,
 }: {
   points: MapPoint[];
   activeId?: string | null;
+  radius?: MapRadius;
   onSelect?: (id: string) => void;
   onHover?: (id: string | null) => void;
 }) {
   return (
-    <MapContainer center={DHAKA} zoom={12} scrollWheelZoom className="h-full w-full" zoomControl>
+    <MapContainer center={radius ? [radius.lat, radius.lng] : DHAKA} zoom={12} scrollWheelZoom className="h-full w-full" zoomControl>
       <TileLayer url={TILE} attribution={ATTR} />
-      <FitBounds points={points} />
+      {radius ? <RadiusLayer {...radius} /> : <FitBounds points={points} />}
       {points.map((p) => (
         <Marker
           key={p.id}

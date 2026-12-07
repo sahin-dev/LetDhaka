@@ -4,15 +4,17 @@ import { ArrowRight } from "lucide-react";
 import { VerificationBadges } from "@/components/party-card";
 import { TenancyActions } from "@/components/tenancy-actions";
 import { Avatar, ButtonLink, EmptyState, PageHeader, StatusDot } from "@/components/ui";
+import { outstanding } from "@/lib/settlements";
 import { requireMode } from "@/lib/auth";
 import { AGREEMENT_STATUS, FREE_LISTING_LIMIT, LEAD_STATUS, type AgreementStatus, type LeadStatus } from "@/lib/constants";
 import { formatBDT, formatDateTime, timeAgo } from "@/lib/format";
 import { FLAG_LABELS, expireStale, toDTO } from "@/lib/listings";
-import { Agreement, Conversation, Listing, RentPayment, Tenancy, User, Viewing, type ListingDoc, type TenancyDoc } from "@/lib/models";
+import { Agreement, Conversation, Listing, Mandate, RentPayment, Settlement, Tenancy, User, Viewing, type ListingDoc, type TenancyDoc } from "@/lib/models";
 import { periodLabel } from "@/lib/rent";
 import { partyProfiles } from "@/lib/people";
 import { addMonthsYmd, daysBetween, todayYmd, viewingQueues } from "@/lib/tenancy";
 import { activeSubscription } from "@/lib/trust";
+import { AgentHomes } from "./agent-homes";
 import { ListingRow } from "./listing-row";
 
 export const metadata: Metadata = { title: "Owner dashboard" };
@@ -23,21 +25,26 @@ export default async function DashboardPage() {
   const user = await requireMode("landlord", "/dashboard");
   await expireStale();
   const now = new Date();
-  const [docs, leads, requests, agreements, tenancies, plus, reportedRent] = await Promise.all([
+  const [docs, leads, requests, agreements, tenancies, plus, reportedRent, asked, charges] = await Promise.all([
     Listing.find({ owner: user._id }).sort({ updatedAt: -1 }).lean<ListingDoc[]>(),
-    Conversation.find({ landlord: user._id }).sort({ lastMessageAt: -1 }).limit(6).lean(),
-    Viewing.find({ landlord: user._id, status: "requested", proposedBy: "tenant", endsAt: { $gt: now } }).sort({ startsAt: 1 }).lean(),
-    Agreement.find({ landlord: user._id, status: { $in: ["draft", "sent", "changes_requested", "signing"] } })
+    Conversation.find({ landlord: user._id, agent: null }).sort({ lastMessageAt: -1 }).limit(6).lean(),
+    Viewing.find({ landlord: user._id, agent: null, status: "requested", proposedBy: "tenant", endsAt: { $gt: now } }).sort({ startsAt: 1 }).lean(),
+    // An agent's drafts are theirs until sent; the owner sees them from then on.
+    Agreement.find({ landlord: user._id, $or: [{ agent: null, status: { $in: ["draft", "sent", "changes_requested", "signing"] } }, { status: { $in: ["sent", "changes_requested", "signing"] } }] })
       .sort({ updatedAt: -1 })
-      .select("number status listing tenant terms.tenantName signatures.party updatedAt")
+      .select("number status listing tenant agent terms.tenantName signatures.party updatedAt")
       .lean(),
     Tenancy.find({ landlord: user._id }).sort({ status: 1, startDate: -1 }).limit(50).lean<TenancyDoc[]>(),
     activeSubscription(user._id, "landlord_plus"),
     RentPayment.find({ landlord: user._id, status: "reported" }).sort({ createdAt: 1 }).limit(10).select("tenancy tenant period amount").lean(),
+    Mandate.find({ owner: user._id, status: "pending", open: true }).select("listing").lean(),
+    Settlement.find({ owner: user._id, status: { $in: ["due", "part_paid"] } }).limit(10).lean(),
   ]);
-  const listings = docs.map((d) => toDTO(d, { privileged: true }));
-  const lMap = new Map(listings.map((l) => [l.id, l]));
-  const queues = await viewingQueues(docs.map((d) => d._id));
+  const all = docs.map((d) => toDTO(d, { privileged: true }));
+  const lMap = new Map(all.map((l) => [l.id, l]));
+  // Homes an agent handles are shown separately: the owner does not run them.
+  const listings = docs.filter((d) => !d.agent).map((d) => toDTO(d, { privileged: true }));
+  const queues = await viewingQueues(docs.filter((d) => !d.agent).map((d) => d._id));
   const [tenantProfiles, leadUsers] = await Promise.all([
     partyProfiles(tenancies.map((t) => t.tenant), "tenant"),
     User.find({ _id: { $in: [...leads.map((l) => l.tenant), ...requests.map((r) => r.tenant)] } }).select("name").lean(),
@@ -56,6 +63,13 @@ export default async function DashboardPage() {
   /* Things that are waiting on the owner, most urgent first. */
   type Todo = { key: string; tone: "amber" | "brand" | "red" | "neutral"; title: string; detail: string; href: string; cta: string };
   const todos: Todo[] = [];
+  for (const m of asked) {
+    todos.push({ key: `m${m._id}`, tone: "red", title: "An agent asks to manage your home", detail: lMap.get(String(m.listing))?.title ?? "", href: `/mandates/${m._id}`, cta: "Answer" });
+  }
+  for (const s of charges) {
+    const due = outstanding(s, "owner", true);
+    if (due) todos.push({ key: `s${s._id}`, tone: "amber", title: `${formatBDT(due)} of an agent’s charge is yours to pay`, detail: `Charge ${s.number}`, href: `/settlements/${s._id}`, cta: "View" });
+  }
   for (const r of requests.slice(0, 5)) {
     todos.push({
       key: `v${r._id}`,
@@ -68,7 +82,7 @@ export default async function DashboardPage() {
   }
   for (const a of agreements) {
     const signed = (a.signatures as { party: string }[] | undefined)?.some((s) => s.party === "landlord");
-    if (a.status === "changes_requested") todos.push({ key: `a${a._id}`, tone: "amber", title: `${a.terms?.tenantName || "The tenant"} asked for changes`, detail: `Agreement ${a.number}`, href: `/agreements/${a._id}`, cta: "Review" });
+    if (a.status === "changes_requested" && !a.agent) todos.push({ key: `a${a._id}`, tone: "amber", title: `${a.terms?.tenantName || "The tenant"} asked for changes`, detail: `Agreement ${a.number}`, href: `/agreements/${a._id}`, cta: "Review" });
     if (a.status === "signing" && !signed) todos.push({ key: `a${a._id}`, tone: "red", title: "Your signature is needed", detail: `Agreement ${a.number} with ${a.terms?.tenantName}`, href: `/agreements/${a._id}`, cta: "Sign" });
   }
   for (const p of reportedRent) {
@@ -117,7 +131,7 @@ export default async function DashboardPage() {
   return (
     <div className="container-page py-10">
       <PageHeader
-        eyebrow={user.isAgent ? "Agent account" : `Free plan · ${active} of ${limit} active listings`}
+        eyebrow={`Free plan · ${active} of ${limit} active listings`}
         title="Owner dashboard"
         actions={
           <>
@@ -162,6 +176,8 @@ export default async function DashboardPage() {
               </ul>
             </section>
           )}
+
+          <AgentHomes ownerId={user._id} listings={lMap} />
 
           <section id="listings" className="scroll-mt-24">
             <SectionHead title="Listings" aside={`${listings.length} total`} />

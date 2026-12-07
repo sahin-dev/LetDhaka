@@ -2,7 +2,7 @@ import type { Metadata } from "next";
 import { Check, Clock } from "lucide-react";
 import { SwitchAccountButton } from "@/components/account-switch";
 import { Badge, PageHeader } from "@/components/ui";
-import { MODE_LABEL, MODE_SUMMARY } from "@/lib/account-mode";
+import { MODE_LABEL, MODE_SUMMARY, memberModes } from "@/lib/account-mode";
 import { requireMember } from "@/lib/auth";
 import { formatDate, formatMonth, formatPhone } from "@/lib/format";
 import { Tenancy } from "@/lib/models";
@@ -94,10 +94,10 @@ export default async function AccountPage() {
 
         <div className="text-sm text-ink-500">
           <div className="eyebrow">Accounts</div>
-          <p className="mt-2 leading-relaxed">One login, two accounts. Each shows only its own messages, viewings and notifications.</p>
+          <p className="mt-2 leading-relaxed">One login. Each account shows only its own messages, viewings and notifications.</p>
         </div>
         <div className="card divide-y divide-ink-100">
-          {(["tenant", "landlord"] as const).map((m) => (
+          {memberModes(user).map((m) => (
             <div key={m} className="flex flex-col gap-3 p-5 sm:flex-row sm:items-center sm:justify-between">
               <div className="min-w-0">
                 <div className="flex items-center gap-2 font-medium text-ink-900">

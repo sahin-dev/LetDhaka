@@ -11,7 +11,11 @@ export default async function sitemap(): Promise<MetadataRoute.Sitemap> {
   return [
     { url: `${site}/`, changeFrequency: "daily", priority: 1 },
     { url: `${site}/search`, changeFrequency: "hourly", priority: 0.9 },
+    { url: `${site}/agents`, changeFrequency: "daily", priority: 0.5 },
+    { url: `${site}/become-agent`, changeFrequency: "monthly", priority: 0.3 },
     { url: `${site}/plans`, changeFrequency: "monthly", priority: 0.3 },
+    { url: `${site}/terms`, changeFrequency: "yearly", priority: 0.2 },
+    { url: `${site}/privacy`, changeFrequency: "yearly", priority: 0.2 },
     ...live.map((l) => ({ url: `${site}/listings/${l._id}`, lastModified: l.updatedAt as Date, changeFrequency: "weekly" as const, priority: 0.7 })),
   ];
 }

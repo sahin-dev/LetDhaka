@@ -29,6 +29,18 @@ export type AgreementTerms = {
   occupants: number | null;
   clauses: string[];
   specialTerms: string;
+  /** Present when an agent manages the home: who they are and what they charge. */
+  agent?: AgreementAgent;
+};
+
+export type AgreementAgent = {
+  name: string;
+  phone: string;
+  feeType: "fixed" | "percent";
+  feeValue: number;
+  payer: "tenant" | "owner" | "split";
+  tenantPortion: number;
+  capPercent: number;
 };
 
 export type SignatureRecord = {
@@ -82,8 +94,23 @@ export function canonicalTerms(t: Partial<AgreementTerms> | Record<string, unkno
     else if (["monthlyRent", "serviceCharge", "securityDeposit", "termMonths", "rentDueDay", "noticeMonths"].includes(k)) out[k] = Number(v ?? 0);
     else out[k] = String(v ?? "").trim();
   }
+  // Added only when there is an agent, so agreements without one hash exactly as they always did.
+  const agent = src.agent as Partial<AgreementAgent> | null | undefined;
+  if (agent?.name) {
+    out.agent = {
+      name: String(agent.name),
+      phone: String(agent.phone ?? ""),
+      feeType: agent.feeType,
+      feeValue: Number(agent.feeValue ?? 0),
+      payer: agent.payer,
+      tenantPortion: Number(agent.tenantPortion ?? 50),
+      capPercent: Number(agent.capPercent ?? 100),
+    };
+  }
   return out as AgreementTerms;
 }
+
+export const agentFeeOf = (a: AgreementAgent) => ({ type: a.feeType, value: a.feeValue, payer: a.payer, tenantPortion: a.tenantPortion });
 
 export function hashTerms(t: Partial<AgreementTerms> | Record<string, unknown>) {
   return sha256(JSON.stringify(canonicalTerms(t)));

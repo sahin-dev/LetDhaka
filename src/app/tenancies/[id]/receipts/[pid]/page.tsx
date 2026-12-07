@@ -3,6 +3,7 @@ import Link from "next/link";
 import { notFound } from "next/navigation";
 import { isValidObjectId } from "mongoose";
 import { ArrowLeft } from "lucide-react";
+import { managingAgent } from "@/lib/agent-public";
 import { requireSide, requireUser } from "@/lib/auth";
 import { PAYMENT_METHODS, PAYMENT_METHODS_BN, type PaymentMethod } from "@/lib/constants";
 import { formatBDT, formatPhone } from "@/lib/format";
@@ -32,6 +33,7 @@ export default async function ReceiptPage({ params }: { params: Promise<{ id: st
   const landlordName = agreement?.terms?.landlordName || landlord?.name || "";
   const tenantName = agreement?.terms?.tenantName || tenant?.name || "";
   const method = p.method as PaymentMethod;
+  const hideOwnerPhone = String(t.tenant) === String(user._id) && !!(await managingAgent(t))?.current;
   const lines = [
     { en: "House rent", bn: "বাড়ি ভাড়া", v: p.rent },
     { en: "Service charge", bn: "সার্ভিস চার্জ", v: p.serviceCharge },
@@ -66,7 +68,7 @@ export default async function ReceiptPage({ params }: { params: Promise<{ id: st
 
         <dl className="mt-6 grid gap-x-8 gap-y-4 text-sm sm:grid-cols-2">
           <Row en="Received from (tenant)" bn="ভাড়াটিয়ার নাম" value={tenantName} sub={tenant?.phone ? formatPhone(tenant.phone) : ""} />
-          <Row en="Received by (owner)" bn="বাড়িওয়ালার নাম" value={landlordName} sub={landlord?.phone ? formatPhone(landlord.phone) : ""} />
+          <Row en="Received by (owner)" bn="বাড়িওয়ালার নাম" value={landlordName} sub={landlord?.phone && !hideOwnerPhone ? formatPhone(landlord.phone) : ""} />
           <Row en="For the month of" bn="ভাড়ার মাস" value={periodLabel(p.period)} sub={periodLabelBn(p.period)} />
           <Row
             en="Paid by"

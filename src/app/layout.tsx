@@ -32,8 +32,11 @@ export default function RootLayout({ children }: LayoutProps<"/">) {
   return (
     <html lang="en" className={`${geist.variable} ${geistMono.variable} ${newsreader.variable} ${hind.variable}`}>
       <body className="flex min-h-dvh flex-col">
+        <a href="#content" className="sr-only z-[100] rounded-lg bg-ink-900 px-4 py-2 text-sm font-medium text-white focus:not-sr-only focus:fixed focus:left-3 focus:top-3">
+          Skip to content
+        </a>
         <SiteHeader />
-        <main className="flex-1">{children}</main>
+        <main id="content" className="flex-1">{children}</main>
         <SiteFooter />
         <Toaster
           position="top-center"
@@ -59,13 +62,14 @@ async function SiteFooter() {
   const head = "mb-1 text-[13px] font-semibold text-ink-900";
   const showRenting = !mode || mode === "tenant";
   const showLetting = !mode || mode === "landlord";
+  const showAgency = mode === "agent";
   return (
     <footer className="mt-24 border-t border-ink-200 bg-white print:hidden">
       <div className="container-page grid gap-10 py-14 sm:grid-cols-2 lg:grid-cols-[1.6fr_1fr_1fr_1fr]">
         <div>
           <Logo />
           <p className="mt-4 max-w-xs text-sm leading-relaxed text-ink-500">
-            Renting in Dhaka, from the first search to the signed agreement, without brokers in the middle.
+            Renting in Dhaka, from the first search to the signed agreement, with owners and approved agents.
           </p>
           <p className="mt-2 font-bangla text-sm text-ink-500">ঢাকায় বাসা খোঁজা এখন সহজ।</p>
         </div>
@@ -76,6 +80,7 @@ async function SiteFooter() {
             <Link className={link} href="/for-you">Matched for you</Link>
             <Link className={link} href="/viewings">Your viewings</Link>
             <Link className={link} href="/my-home">Your home</Link>
+            <Link className={link} href="/agents">Find an agent</Link>
           </nav>
         )}
         {showLetting && (
@@ -85,6 +90,16 @@ async function SiteFooter() {
             <Link className={link} href="/dashboard">Owner dashboard</Link>
             <Link className={link} href="/agreements/new">Prepare an agreement</Link>
             <Link className={link} href="/plans">ToLet Plus</Link>
+            <Link className={link} href="/become-agent">Become an agent</Link>
+          </nav>
+        )}
+        {showAgency && (
+          <nav className={col} aria-label="Agency">
+            <span className={head}>Agency work</span>
+            <Link className={link} href="/agent">Agent dashboard</Link>
+            <Link className={link} href="/agent/listings/new">List a home for an owner</Link>
+            <Link className={link} href="/agent/earnings">Charges and earnings</Link>
+            <Link className={link} href="/agent/profile">Agent profile</Link>
           </nav>
         )}
         {mode === "tenant" && (
@@ -104,6 +119,10 @@ async function SiteFooter() {
       <div className="border-t border-ink-100">
         <div className="container-page flex flex-col gap-2 py-5 text-xs text-ink-500 sm:flex-row sm:justify-between">
           <span>© {new Date().getFullYear()} ToLet Dhaka</span>
+          <span className="flex gap-4">
+            <Link className={link} href="/terms">Terms of use</Link>
+            <Link className={link} href="/privacy">Privacy policy</Link>
+          </span>
           <span>Map data © OpenStreetMap contributors</span>
         </div>
       </div>

@@ -5,8 +5,8 @@ export default function robots(): MetadataRoute.Robots {
   return {
     rules: {
       userAgent: "*",
-      allow: ["/", "/search", "/listings/"],
-      disallow: ["/api/", "/admin", "/dashboard", "/messages", "/agreements", "/viewings", "/my-home", "/account", "/saved", "/preferences", "/login"],
+      allow: ["/", "/search", "/listings/", "/agents", "/become-agent", "/terms", "/privacy"],
+      disallow: ["/api/", "/admin", "/dashboard", "/agent$", "/agent/", "/become-agent/", "/mandates/", "/settlements/", "/messages", "/agreements", "/viewings", "/my-home", "/account", "/saved", "/preferences", "/login"],
     },
     sitemap: `${site}/sitemap.xml`,
   };

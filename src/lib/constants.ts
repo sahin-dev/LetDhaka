@@ -50,6 +50,7 @@ export const GAS = { line: "Gas line", cylinder: "Cylinder", none: "No gas" } as
 export const ELECTRICITY = { prepaid: "Prepaid meter", postpaid: "Postpaid meter", included: "Included in rent" } as const;
 
 export const LISTING_STATUS = {
+  awaiting_owner: "Waiting for owner",
   pending: "In review",
   live: "Live",
   paused: "Paused",
@@ -73,11 +74,16 @@ export const REPORT_REASONS = {
   wrong_price: "Wrong price or details",
   fake_photos: "Fake or misleading photos",
   broker: "Broker posing as owner",
+  overcharge: "Agent charged more than shown",
+  unauthorised: "Agent not authorised by the owner",
   scam: "Scam or asks for money before visit",
   discriminatory: "Discriminatory content",
   other: "Something else",
 } as const;
 export type ReportReason = keyof typeof REPORT_REASONS;
+/** Reasons that only make sense for a listing with, or without, an agent. */
+export const AGENT_ONLY_REASONS: ReportReason[] = ["overcharge", "unauthorised"];
+export const OWNER_ONLY_REASONS: ReportReason[] = ["broker"];
 
 export const LISTING_LIFETIME_DAYS = 30;
 export const FREE_LISTING_LIMIT = 3;
@@ -205,7 +211,7 @@ export type MaritalStatus = keyof typeof MARITAL_STATUS;
 
 /* ---------------- Admin console ---------------- */
 /** Response targets for each moderation queue, in hours from when the item arrived. */
-export const ADMIN_SLA_HOURS = { review: 4, reports: 24, scamReports: 4, identity: 48, messages: 24 } as const;
+export const ADMIN_SLA_HOURS = { review: 4, reports: 24, scamReports: 4, identity: 48, messages: 24, agents: 72, disputes: 72 } as const;
 
 /** Every recorded admin decision. The audit log stores the key; the console shows the label. */
 export const ADMIN_ACTIONS = {
@@ -226,7 +232,55 @@ export const ADMIN_ACTIONS = {
   "message.suspend": "Suspended sender of flagged message",
   "review.hide": "Hid review",
   "review.publish": "Restored review",
+  "agent.approve": "Approved agent",
+  "agent.info": "Asked agent applicant for more",
+  "agent.reject": "Rejected agent application",
+  "agent.areas": "Changed agent areas",
+  "agent.suspend": "Suspended agent",
+  "agent.revoke": "Revoked agent",
+  "agent.reinstate": "Restored agent",
+  "settlement.resolve": "Decided charge dispute",
 } as const;
 export type AdminActionKey = keyof typeof ADMIN_ACTIONS;
-export const ADMIN_TARGETS = ["listing", "user", "message", "review"] as const;
+export const ADMIN_TARGETS = ["listing", "user", "message", "review", "agent", "settlement"] as const;
 export type AdminTarget = (typeof ADMIN_TARGETS)[number];
+
+/* ---------------- Agents ---------------- */
+export const AGENT_TYPES = { individual: "Individual agent", agency: "Agency" } as const;
+export type AgentType = keyof typeof AGENT_TYPES;
+export const AGENT_APPLICATION_STATUS = {
+  pending: "Under review",
+  info_requested: "More information needed",
+  approved: "Approved",
+  rejected: "Not approved",
+  withdrawn: "Withdrawn",
+} as const;
+export type AgentApplicationStatus = keyof typeof AGENT_APPLICATION_STATUS;
+export const AGENT_STATUS = { active: "Active", suspended: "Suspended", revoked: "Revoked" } as const;
+export type AgentStatus = keyof typeof AGENT_STATUS;
+export const AGENT_MAX_AREAS = 5;
+export const AGENT_REAPPLY_DAYS = 30;
+/** A map pin further than this from the chosen area's centre goes to manual review. */
+export const AGENT_PIN_KM = 3;
+/** Confirmation requests: how many an agent may send, and one owner number may receive, per day. */
+export const MANDATE_SMS_PER_AGENT = 30;
+export const MANDATE_SMS_PER_OWNER = 3;
+
+export const MANDATE_STATUS = {
+  pending: "Waiting for owner",
+  active: "Confirmed by owner",
+  declined: "Declined by owner",
+  ended: "Ended",
+} as const;
+export type MandateStatus = keyof typeof MANDATE_STATUS;
+
+export const SETTLEMENT_STATUS = {
+  due: "Due",
+  part_paid: "Partly paid",
+  paid: "Paid",
+  disputed: "Disputed",
+  waived: "Waived",
+  void: "Void",
+} as const;
+export type SettlementStatus = keyof typeof SETTLEMENT_STATUS;
+export const SETTLEMENT_PAYMENT_STATUS = { reported: "Waiting for agent", confirmed: "Received", rejected: "Not received" } as const;

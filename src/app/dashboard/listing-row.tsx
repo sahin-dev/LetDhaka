@@ -12,6 +12,7 @@ import type { ListingDTO } from "@/lib/listings";
 
 const TONE: Record<ListingStatus, "brand" | "amber" | "neutral" | "red" | "blue"> = {
   live: "brand",
+  awaiting_owner: "amber",
   pending: "amber",
   paused: "neutral",
   rented: "blue",
@@ -19,7 +20,26 @@ const TONE: Record<ListingStatus, "brand" | "amber" | "neutral" | "red" | "blue"
   rejected: "red",
 };
 
-export function ListingRow({ l, flagLabels, queue, tenancy }: { l: ListingDTO; flagLabels: string[]; queue: number; tenancy: "active" | "notice" | null }) {
+/** Set for a listing shown in the agent account: the owner's permission behind it. */
+export type RowMandate = { id: string; status: string; confirmed: boolean; ownerName: string };
+
+export function ListingRow({
+  l,
+  flagLabels,
+  queue,
+  tenancy,
+  mandate,
+}: {
+  l: ListingDTO;
+  flagLabels: string[];
+  queue: number;
+  tenancy: "active" | "notice" | null;
+  /** `null` means an agent listing whose arrangement is over; leave out for the owner's own listings. */
+  mandate?: RowMandate | null;
+}) {
+  const byAgent = mandate !== undefined;
+  const base = byAgent ? "/agent" : "/dashboard";
+  const allowed = !byAgent || mandate?.status === "active";
   const router = useRouter();
   const [busy, setBusy] = useState(false);
   const [menu, setMenu] = useState(false);
@@ -63,7 +83,19 @@ export function ListingRow({ l, flagLabels, queue, tenancy }: { l: ListingDTO; f
 
   const days = l.expiresAt ? daysUntil(l.expiresAt) : null;
   const expiringSoon = l.status === "live" && days !== null && days <= 7;
-  const canRelist = ["expired", "rented"].includes(l.status) && tenancy !== "active";
+  const canRelist = allowed && ["expired", "rented"].includes(l.status) && tenancy !== "active";
+
+  const mandateAct = async (action: "resend" | "end") => {
+    setMenu(false);
+    if (action === "end" && !confirm(mandate?.confirmed ? "Stop managing this home? The listing goes back to the owner, and booked visits and unsigned drafts are cancelled." : "Withdraw your request to the owner? This listing will be closed.")) return;
+    setBusy(true);
+    const res = await fetch(`/api/mandates/${mandate!.id}`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ action }) });
+    const data = await res.json().catch(() => ({}));
+    setBusy(false);
+    if (!res.ok) return toast.error(data.error);
+    toast.success(action === "resend" ? "Request sent to the owner again" : "Done");
+    router.refresh();
+  };
   const statusText =
     l.status === "rented" && tenancy === "active" ? "Rented · tenancy active" : l.status === "rented" && tenancy === "notice" ? "Rented · tenant leaving" : LISTING_STATUS[l.status];
 
@@ -105,16 +137,24 @@ export function ListingRow({ l, flagLabels, queue, tenancy }: { l: ListingDTO; f
               </button>
               {menu && (
                 <div className="absolute right-0 top-9 z-20 w-56 animate-fade-in overflow-hidden rounded-lg border border-ink-200 bg-white py-1 shadow-lift">
-                  <MenuItem onClick={() => router.push(`/dashboard/listings/${l.id}/edit`)}>Edit listing</MenuItem>
-                  {["live", "paused", "rented", "expired"].includes(l.status) && <MenuItem onClick={() => router.push(`/agreements/new?listing=${l.id}`)}>Prepare an agreement</MenuItem>}
+                  {(!byAgent || mandate) && <MenuItem onClick={() => router.push(`${base}/listings/${l.id}/edit`)}>Edit listing</MenuItem>}
+                  {allowed && ["live", "paused", "rented", "expired"].includes(l.status) && <MenuItem onClick={() => router.push(`/agreements/new?listing=${l.id}`)}>Prepare an agreement</MenuItem>}
                   {l.status === "live" && <MenuItem onClick={() => act("pause")}>Pause</MenuItem>}
-                  {l.status === "paused" && !l.held && <MenuItem onClick={() => act("resume")}>Resume</MenuItem>}
+                  {allowed && l.status === "paused" && !l.held && <MenuItem onClick={() => act("resume")}>Resume</MenuItem>}
                   {canRelist && <MenuItem onClick={() => act("renew")}>Relist for 30 days</MenuItem>}
                   {["live", "paused", "expired"].includes(l.status) && <MenuItem onClick={() => act("rented")}>Mark as rented elsewhere</MenuItem>}
                   <div className="my-1 h-px bg-ink-100" />
-                  <MenuItem onClick={remove} danger>
-                    Delete
-                  </MenuItem>
+                  {mandate?.status === "pending" && <MenuItem onClick={() => mandateAct("resend")}>Send the owner’s request again</MenuItem>}
+                  {mandate && (
+                    <MenuItem onClick={() => mandateAct("end")} danger>
+                      {mandate.confirmed ? "Stop managing" : "Withdraw request"}
+                    </MenuItem>
+                  )}
+                  {!mandate?.confirmed && (
+                    <MenuItem onClick={remove} danger>
+                      Delete
+                    </MenuItem>
+                  )}
                 </div>
               )}
             </div>
@@ -147,13 +187,24 @@ export function ListingRow({ l, flagLabels, queue, tenancy }: { l: ListingDTO; f
         </div>
       </div>
 
+      {l.status === "awaiting_owner" && (
+        <div className="mt-4 flex gap-2.5 rounded-lg bg-amber-50 px-4 py-3 text-[13px] leading-relaxed text-amber-900">
+          <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
+          <div>
+            Waiting for {mandate?.ownerName || "the owner"} to confirm. It goes live only after that. If they did not get the message, send it again from the menu.
+          </div>
+        </div>
+      )}
+
       {(l.status === "pending" || l.status === "rejected" || (l.status === "paused" && (flagLabels.length > 0 || l.held))) && (
         <div className={cn("mt-4 flex gap-2.5 rounded-lg px-4 py-3 text-[13px] leading-relaxed", l.status === "rejected" || (l.status === "paused" && l.held) ? "bg-red-50 text-red-800" : "bg-amber-50 text-amber-900")}>
           <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
           <div>
             {l.status === "pending" && "Our team is reviewing this listing, usually within 4 working hours. "}
-            {l.status === "rejected" && <>Not approved{l.moderationNote ? `: ${l.moderationNote}` : ""}. Edit the listing to resubmit it. </>}
-            {l.status === "paused" && l.held && <>Paused by ToLet Dhaka{l.moderationNote ? `: ${l.moderationNote}` : ""}. Edit the listing to send it for review. </>}
+            {l.status === "rejected" && l.hold === "mandate" && <>Closed: {l.moderationNote || "the owner did not allow this listing."} </>}
+            {l.status === "rejected" && l.hold !== "mandate" && <>Not approved{l.moderationNote ? `: ${l.moderationNote}` : ""}. Edit the listing to resubmit it. </>}
+            {l.status === "paused" && l.hold === "agent" && <>{l.moderationNote || "Paused because of your agent account"}. </>}
+            {l.status === "paused" && l.held && l.hold !== "agent" && <>Paused by ToLet Dhaka{l.moderationNote ? `: ${l.moderationNote}` : ""}. Edit the listing to send it for review. </>}
             {l.status === "paused" && !l.held && "Paused after tenant reports. Resume it if the home is still available. "}
             {flagLabels.length > 0 && <span className="opacity-80">Checks flagged: {flagLabels.join(", ")}.</span>}
           </div>

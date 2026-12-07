@@ -1,12 +1,12 @@
-import { randomInt, timingSafeEqual } from "node:crypto";
+import { randomInt } from "node:crypto";
 import { z } from "zod";
 import { authed, fail, handler, parseBody } from "@/lib/api";
 import { clientIp, loadAgreementFor } from "@/lib/agreement-access";
 import { computeSeal, hashTerms, type SignatureRecord } from "@/lib/agreements";
-import { postEvent } from "@/lib/conversations";
+import { agreementEvent } from "@/lib/conversations";
 import { Notification, Otp } from "@/lib/models";
 import { assertListingFree, startTenancy } from "@/lib/tenancy";
-import { hashOtp } from "@/lib/otp";
+import { consumeOtp, hashOtp } from "@/lib/otp";
 import { isSmsDevMode, sendSms } from "@/lib/sms";
 
 const Body = z.discriminatedUnion("step", [
@@ -29,7 +29,9 @@ export const POST = handler(async (req, ctx: RouteContext<"/api/agreements/[id]/
   const { id } = await ctx.params;
   const user = await authed();
   const body = await parseBody(req, Body);
-  const { a, role } = await loadAgreementFor(id, user);
+  const { a, role: side } = await loadAgreementFor(id, user);
+  if (side === "agent") fail(403, "Only the owner and the tenant sign the agreement.");
+  const role = side as "landlord" | "tenant";
   if (a.status !== "signing") fail(409, "This agreement is not ready to sign.");
   if (a.signatures.some((s: { party: string }) => s.party === role)) fail(409, "You have already signed.");
   if (hashTerms(a.terms ?? {}) !== a.contentHash) fail(409, "The agreement text does not match what was accepted. Signing is blocked; contact support.");
@@ -50,16 +52,7 @@ export const POST = handler(async (req, ctx: RouteContext<"/api/agreements/[id]/
   const expectedName = role === "landlord" ? a.terms?.landlordName : a.terms?.tenantName;
   if (norm(body.fullName) !== norm(expectedName ?? "")) fail(400, `Type your name exactly as it appears in the agreement: ${expectedName}`);
 
-  const otp = await Otp.findOne({ phone: user.phone, purpose, usedAt: null, expiresAt: { $gt: new Date() } }).sort({ createdAt: -1 });
-  if (!otp) fail(400, "This code has expired. Request a new one.");
-  if (otp!.attempts >= 5) fail(429, "Too many wrong attempts. Request a new code.");
-  if (!timingSafeEqual(Buffer.from(otp!.codeHash, "hex"), Buffer.from(hashOtp(user.phone, body.code), "hex"))) {
-    otp!.attempts += 1;
-    await otp!.save();
-    fail(400, "That code is not correct.");
-  }
-  otp!.usedAt = new Date();
-  await otp!.save();
+  await consumeOtp(user.phone, purpose, body.code);
 
   const now = new Date();
   a.signatures.push({
@@ -95,20 +88,10 @@ export const POST = handler(async (req, ctx: RouteContext<"/api/agreements/[id]/
   if (executed) {
     // The home is now rented: record the tenancy and take the listing off the market.
     await startTenancy(a);
-    if (a.conversation) {
-      await postEvent(a.conversation, { id: user._id, role }, `Signed agreement ${a.number}. It is signed by both parties and the home is now rented.`, {
-        kind: "agreement",
-        title: "Your rental agreement is signed by both parties",
-        link,
-      });
-    }
+    await agreementEvent(a, { id: user._id, role }, `Signed agreement ${a.number}. It is signed by both parties and the home is now rented.`, "Your rental agreement is signed by both parties");
     await Notification.create({ user: user._id, audience: role, kind: "agreement", title: `Agreement ${a.number} is complete`, body: "Download a copy for your records.", link });
-  } else if (a.conversation) {
-    await postEvent(a.conversation, { id: user._id, role }, `Signed agreement ${a.number}. Waiting for the other signature.`, {
-      kind: "agreement",
-      title: "Your agreement is waiting for your signature",
-      link,
-    });
+  } else {
+    await agreementEvent(a, { id: user._id, role }, `Signed agreement ${a.number}. Waiting for the other signature.`, "An agreement is waiting for a signature");
   }
   return { ok: true, status: a.status };
 });

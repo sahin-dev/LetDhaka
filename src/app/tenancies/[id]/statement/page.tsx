@@ -3,6 +3,7 @@ import Link from "next/link";
 import { notFound } from "next/navigation";
 import { isValidObjectId } from "mongoose";
 import { ArrowLeft } from "lucide-react";
+import { managingAgent } from "@/lib/agent-public";
 import { requireSide, requireUser } from "@/lib/auth";
 import { PAYMENT_METHODS, type PaymentMethod } from "@/lib/constants";
 import { formatBDT, formatPhone } from "@/lib/format";
@@ -38,6 +39,7 @@ export default async function StatementPage({ params, searchParams }: { params: 
     User.findById(t.landlord).select("name phone").lean(),
     User.findById(t.tenant).select("name phone").lean(),
   ]);
+  const hideOwnerPhone = String(t.tenant) === String(user._id) && !!(await managingAgent(t))?.current;
   const total = payments.reduce((s, p) => s + p.amount, 0);
   const rentOnly = payments.reduce((s, p) => s + p.rent, 0);
 
@@ -69,7 +71,7 @@ export default async function StatementPage({ params, searchParams }: { params: 
 
         <dl className="mt-6 grid gap-x-8 gap-y-4 text-sm sm:grid-cols-2">
           <Item label="Tenant" value={agreement?.terms?.tenantName || tenant?.name || ""} sub={tenant?.phone ? formatPhone(tenant.phone) : ""} />
-          <Item label="Owner" value={agreement?.terms?.landlordName || landlord?.name || ""} sub={landlord?.phone ? formatPhone(landlord.phone) : ""} />
+          <Item label="Owner" value={agreement?.terms?.landlordName || landlord?.name || ""} sub={landlord?.phone && !hideOwnerPhone ? formatPhone(landlord.phone) : ""} />
           <div className="sm:col-span-2">
             <Item label="Premises" value={agreement?.terms?.propertyAddress || ""} sub={agreement?.number ? `Agreement ${agreement.number}` : ""} />
           </div>

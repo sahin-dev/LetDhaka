@@ -26,6 +26,7 @@ import {
 import { toast } from "sonner";
 import { AreaCombobox } from "@/components/area-combobox";
 import { FacilityIcon } from "@/components/facility-icon";
+import { FeeEditor } from "@/components/fee-editor";
 import { ListingCard } from "@/components/listing-card";
 import { PinPicker } from "@/components/map";
 import { Button, cn } from "@/components/ui";
@@ -44,6 +45,7 @@ import {
   type Furnishing,
   type UnitType,
 } from "@/lib/constants";
+import { DEFAULT_FEE, feeProblem, type AgentFee } from "@/lib/fees";
 import { formatBDT } from "@/lib/format";
 import type { ListingDTO } from "@/lib/listings";
 
@@ -83,7 +85,14 @@ export type WizardState = {
   allowCall: boolean;
   callFrom: string;
   callTo: string;
+  /** Agent listings only. */
+  agentFee?: AgentFee;
+  ownerName?: string;
+  ownerPhone?: string;
 };
+
+/** Present when an agent lists a home for its owner. */
+export type AgentContext = { areas: string[]; maxPercent: number; defaultFee: AgentFee | null };
 
 const nextMonth = () => {
   const d = new Date();
@@ -130,7 +139,7 @@ export const emptyWizard = (): WizardState => ({
 });
 
 const STEPS = ["Type & location", "Home details", "Rent & costs", "Who can rent", "Facilities & description", "Photos & contact"];
-const DRAFT_KEY = "tolet:listing-draft";
+const OWNER_PHONE = /^(\+?88)?01[3-9]\d{8}$/;
 
 const TYPE_TILES: { k: UnitType; icon: React.ComponentType<{ className?: string }>; hint: string }[] = [
   { k: "family_flat", icon: Home, hint: "Whole flat for a family" },
@@ -176,9 +185,12 @@ function suggestTitle(s: WizardState) {
   }
 }
 
-export function ListingWizard({ mode, listingId, initial }: { mode: "create" | "edit"; listingId?: string; initial?: WizardState }) {
+export function ListingWizard({ mode, listingId, initial, agent }: { mode: "create" | "edit"; listingId?: string; initial?: WizardState; agent?: AgentContext }) {
   const router = useRouter();
-  const [s, setS] = useState<WizardState>(initial ?? emptyWizard());
+  const DRAFT_KEY = agent ? "tolet:agent-listing-draft" : "tolet:listing-draft";
+  const home = agent ? "/agent/listings" : "/dashboard";
+  const [s, setS] = useState<WizardState>(initial ?? { ...emptyWizard(), ...(agent ? { agentFee: agent.defaultFee ?? DEFAULT_FEE, ownerName: "", ownerPhone: "" } : {}) });
+  const fee = s.agentFee ?? agent?.defaultFee ?? DEFAULT_FEE;
   const [step, setStep] = useState(0);
   const [submitting, setSubmitting] = useState(false);
   const [uploading, setUploading] = useState(0);
@@ -203,12 +215,12 @@ export function ListingWizard({ mode, listingId, initial }: { mode: "create" | "
       } catch {}
     }, 0);
     return () => clearTimeout(t);
-  }, [mode]);
+  }, [mode, DRAFT_KEY]);
   useEffect(() => {
     if (mode !== "create" || restorable) return;
     const t = setTimeout(() => localStorage.setItem(DRAFT_KEY, JSON.stringify(s)), 500);
     return () => clearTimeout(t);
-  }, [s, mode, restorable]);
+  }, [s, mode, restorable, DRAFT_KEY]);
 
   const total = n(s.rent) + n(s.serviceCharge) + n(s.utilityEstimate);
   const isResidentialRoom = ["seat", "hostel", "sublet"].includes(s.type);
@@ -218,12 +230,19 @@ export function ListingWizard({ mode, listingId, initial }: { mode: "create" | "
     const e: string[] = [];
     if (step === 0) {
       if (!s.area) e.push("Choose the area");
+      else if (agent && !agent.areas.includes(s.area)) e.push("Choose one of your approved areas");
+      if (agent && mode === "create") {
+        if ((s.ownerName ?? "").trim().length < 2) e.push("Enter the owner’s name");
+        if (!OWNER_PHONE.test((s.ownerPhone ?? "").replace(/[\s-]/g, ""))) e.push("Enter the owner’s mobile number, e.g. 017XXXXXXXX");
+      }
     }
     if (step === 1) {
       if (s.floor && s.totalFloors && n(s.floor) > n(s.totalFloors)) e.push("Floor cannot be higher than total floors");
     }
     if (step === 2) {
       if (n(s.rent) < 1000) e.push("Enter the monthly rent (at least ৳1,000)");
+      const problem = agent ? feeProblem(fee, n(s.rent), agent.maxPercent) : null;
+      if (problem) e.push(problem);
     }
     if (step === 4) {
       if (s.title.trim().length < 10) e.push("Write a title of at least 10 characters");
@@ -232,7 +251,7 @@ export function ListingWizard({ mode, listingId, initial }: { mode: "create" | "
       if (s.images.length < 3) e.push("Add at least 3 photos");
     }
     return e;
-  }, [s, step]);
+  }, [s, step, agent, fee, mode]);
 
   const go = (d: number) => {
     if (d > 0 && errors.length) {
@@ -314,6 +333,8 @@ export function ListingWizard({ mode, listingId, initial }: { mode: "create" | "
       allowCall: s.allowCall,
       callFrom: s.callFrom,
       callTo: s.callTo,
+      ...(agent ? { agentFee: fee } : {}),
+      ...(agent && mode === "create" ? { ownerName: (s.ownerName ?? "").trim(), ownerPhone: (s.ownerPhone ?? "").replace(/[\s-]/g, "") } : {}),
     };
     const res = await fetch(mode === "create" ? "/api/listings" : `/api/listings/${listingId}`, {
       method: mode === "create" ? "POST" : "PATCH",
@@ -324,22 +345,25 @@ export function ListingWizard({ mode, listingId, initial }: { mode: "create" | "
     setSubmitting(false);
     if (!res.ok) return toast.error(data.error);
     if (mode === "create") localStorage.removeItem(DRAFT_KEY);
-    if (data.status === "live") {
+    if (data.status === "awaiting_owner") {
+      const asked = mode === "create" || data.ownerAsked;
+      toast.success(asked ? "Sent to the owner to confirm" : "Changes saved", { description: "The listing goes live only after the owner agrees." });
+      router.push(home);
+    } else if (data.status === "live") {
       toast.success(mode === "create" ? "Your To-Let is live!" : "Changes saved", { description: "Tenants can now find it in search." });
       router.push(`/listings/${data.id}`);
     } else if (data.status === "pending") {
       toast.success("Submitted for review", { description: "A moderator will check it, usually within 4 working hours." });
-      router.push("/dashboard");
+      router.push(home);
     } else {
       toast.success("Changes saved");
-      router.push("/dashboard");
+      router.push(home);
     }
     router.refresh();
   };
 
   const preview: ListingDTO = {
     id: "preview",
-    ownerId: "",
     status: "live",
     title: s.title || suggestTitle(s),
     description: s.description,
@@ -378,7 +402,8 @@ export function ListingWizard({ mode, listingId, initial }: { mode: "create" | "
     allowCall: s.allowCall,
     callFrom: s.callFrom,
     callTo: s.callTo,
-    isAgent: false,
+    isAgent: !!agent,
+    agentFee: agent ? fee : null,
     stats: { views: 0, saves: 0, leads: 0 },
     qualityScore: 0,
     publishedAt: new Date().toISOString(),
@@ -472,8 +497,23 @@ export function ListingWizard({ mode, listingId, initial }: { mode: "create" | "
                 </div>
               </Field>
 
-              <Field label="Area" required>
+              {agent && mode === "create" && (
+                <div className="grid gap-4 rounded-2xl border border-blue-200 bg-blue-50/60 p-4 sm:grid-cols-2">
+                  <p className="text-[13px] leading-relaxed text-blue-950 sm:col-span-2">
+                    The owner gets a text message and must confirm with their own login before anything goes live. Use the owner’s real number.
+                  </p>
+                  <Field label="Owner’s name" required>
+                    <input className="input" value={s.ownerName ?? ""} maxLength={60} onChange={(e) => set("ownerName", e.target.value)} />
+                  </Field>
+                  <Field label="Owner’s mobile number" required>
+                    <input className="input num" inputMode="tel" value={s.ownerPhone ?? ""} maxLength={20} placeholder="017XXXXXXXX" onChange={(e) => set("ownerPhone", e.target.value)} />
+                  </Field>
+                </div>
+              )}
+
+              <Field label="Area" required hint={agent ? "Only the areas you are approved for" : undefined}>
                 <AreaCombobox
+                  allowed={agent?.areas}
                   value={s.area}
                   onChange={(slug) => {
                     set("area", slug);
@@ -589,6 +629,17 @@ export function ListingWizard({ mode, listingId, initial }: { mode: "create" | "
                 </Field>
               </div>
               <Toggle label="Rent is negotiable" hint="Shows a “Negotiable” tag on your listing" checked={s.negotiable} onChange={(v) => set("negotiable", v)} />
+
+              {agent && (
+                <div className="rounded-2xl border border-ink-200 p-5">
+                  <div className="mb-3 text-sm font-semibold text-ink-800">Your charge for this home</div>
+                  <FeeEditor value={fee} onChange={(v) => set("agentFee", v)} maxPercent={agent.maxPercent} rent={n(s.rent)} />
+                  <p className="mt-3 text-xs leading-relaxed text-ink-500">
+                    Tenants see this before they message you. It is due only after the tenant and the owner sign the agreement
+                    {mode === "edit" ? ". If the owner would pay more than they agreed to, they must confirm again" : ""}.
+                  </p>
+                </div>
+              )}
 
               <div className="rounded-2xl bg-ink-900 p-5 text-white">
                 <div className="text-sm text-white/60">Tenants will see</div>
@@ -753,7 +804,7 @@ export function ListingWizard({ mode, listingId, initial }: { mode: "create" | "
             ) : (
               <Button onClick={submit} disabled={submitting || !!uploading} size="lg">
                 {submitting ? <Loader2 className="h-4 w-4 animate-spin" /> : <Check className="h-4 w-4" />}
-                {mode === "create" ? "Publish To-Let" : "Save changes"}
+                {mode === "create" ? (agent ? "Send to the owner" : "Publish To-Let") : "Save changes"}
               </Button>
             )}
           </div>

@@ -1,9 +1,9 @@
 import type { Metadata } from "next";
 import Link from "next/link";
 import { redirect } from "next/navigation";
-import { Building2, KeyRound } from "lucide-react";
+import { Briefcase, Building2, KeyRound } from "lucide-react";
 import { SwitchAccountButton } from "@/components/account-switch";
-import { MODE_HOME, MODE_LABEL, MODE_LABEL_BN, MODE_SUMMARY, isMemberMode, modeOf, otherMode } from "@/lib/account-mode";
+import { MODE_HOME, MODE_LABEL, MODE_LABEL_BN, MODE_SUMMARY, isMemberMode, modeOf } from "@/lib/account-mode";
 import { requireUser } from "@/lib/auth";
 
 export const metadata: Metadata = { title: "Switch account" };
@@ -21,11 +21,13 @@ export default async function SwitchPage({ searchParams }: { searchParams: Promi
   const user = await requireUser(`/switch?to=${to ?? ""}&next=${encodeURIComponent(next ?? "")}`);
   const current = modeOf(user)!;
   if (current === "admin") redirect(MODE_HOME.admin);
-  const wanted = isMemberMode(to) ? to : otherMode(current);
+  const wanted = isMemberMode(to) ? to : current === "tenant" ? "landlord" : "tenant";
   if (wanted === current) redirect(next ?? MODE_HOME[current]);
+  // The agent account exists only after approval.
+  if (wanted === "agent" && !user.roles.includes("agent")) redirect("/become-agent");
 
   const firstTime = wanted === "landlord" && !user.roles.includes("landlord");
-  const Icon = wanted === "landlord" ? Building2 : KeyRound;
+  const Icon = wanted === "landlord" ? Building2 : wanted === "agent" ? Briefcase : KeyRound;
 
   return (
     <div className="container-page flex min-h-[calc(100dvh-8rem)] items-center justify-center py-12">
@@ -44,7 +46,7 @@ export default async function SwitchPage({ searchParams }: { searchParams: Promi
         <p className="mt-3 text-sm leading-relaxed text-ink-500">
           {firstTime
             ? "It uses the same mobile number and profile. You can switch back to your tenant account at any time from the account menu."
-            : "Both accounts use the same mobile number and profile. Each shows only its own messages, viewings and notifications."}
+            : "Your accounts use the same mobile number and profile. Each shows only its own messages, viewings and notifications."}
         </p>
         <div className="mt-7 flex flex-col gap-2">
           <SwitchAccountButton to={wanted} next={next ?? undefined} size="lg" className="w-full" label={firstTime ? "Open owner account" : undefined} />

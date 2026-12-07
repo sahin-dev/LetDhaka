@@ -20,6 +20,7 @@ export const POST = handler(async (req) => {
   const user = await authed();
   const body = await parseBody(req, Body);
   const { a, role } = await loadAgreementFor(body.agreementId, user);
+  if (role === "agent") fail(403, "Reviews are between the tenant and the owner.");
   if (a.status !== "executed") fail(409, "You can leave a review once the agreement is signed by both parties.");
   const start = a.terms?.startDate ?? "";
   if (!start || start > new Date().toISOString().slice(0, 10)) fail(409, "You can leave a review once the tenancy has started.");

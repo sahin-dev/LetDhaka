@@ -2,11 +2,11 @@
 
 import Link from "next/link";
 import { usePathname } from "next/navigation";
-import { Building2, ClipboardCheck, Flag, History, IdCard, LayoutDashboard, MessageSquareWarning, Star, Users, type LucideIcon } from "lucide-react";
+import { Briefcase, Building2, ClipboardCheck, Flag, HandCoins, History, IdCard, LayoutDashboard, MessageSquareWarning, Star, UserCheck, Users, type LucideIcon } from "lucide-react";
 import { cn } from "@/components/ui";
 
 type Count = { count: number; overdue: number };
-export type NavCounts = { review: Count; reports: Count; identity: Count; messages: Count };
+export type NavCounts = { review: Count; reports: Count; identity: Count; messages: Count; agents: Count; disputes: Count };
 
 type Item = { href: string; label: string; icon: LucideIcon; queue?: keyof NavCounts };
 const GROUPS: { label: string | null; items: Item[] }[] = [
@@ -18,6 +18,8 @@ const GROUPS: { label: string | null; items: Item[] }[] = [
       { href: "/admin/reports", label: "Reports", icon: Flag, queue: "reports" },
       { href: "/admin/identity", label: "ID checks", icon: IdCard, queue: "identity" },
       { href: "/admin/messages", label: "Flagged messages", icon: MessageSquareWarning, queue: "messages" },
+      { href: "/admin/agent-applications", label: "Agent applications", icon: UserCheck, queue: "agents" },
+      { href: "/admin/settlements", label: "Agent charges", icon: HandCoins, queue: "disputes" },
     ],
   },
   {
@@ -25,6 +27,7 @@ const GROUPS: { label: string | null; items: Item[] }[] = [
     items: [
       { href: "/admin/listings", label: "Listings", icon: Building2 },
       { href: "/admin/users", label: "Users", icon: Users },
+      { href: "/admin/agents", label: "Agents", icon: Briefcase },
       { href: "/admin/reviews", label: "Reviews", icon: Star },
     ],
   },

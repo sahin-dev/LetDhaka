@@ -1,10 +1,14 @@
 import { z } from "zod";
-import { assertId, authedAs, fail, handler, parseBody } from "@/lib/api";
+import { maxFeePercent, requireAgentProfile } from "@/lib/agents";
+import { assertId, fail, handler, parseBody } from "@/lib/api";
 import { agreementNumber, draftTerms } from "@/lib/agreements";
 import { getArea } from "@/lib/areas";
 import { ELECTRICITY, FURNISHING, GAS, UNIT_TYPES } from "@/lib/constants";
+import { plainFee } from "@/lib/fees";
 import { formatPhone } from "@/lib/format";
-import { Agreement, Conversation, Listing, User, type ListingDoc } from "@/lib/models";
+import { authedLister } from "@/lib/listing-access";
+import { Agreement, Conversation, Listing, Mandate, User, type ListingDoc } from "@/lib/models";
+import { isManager, managerMode } from "@/lib/roles-on-record";
 import { todayYmd } from "@/lib/tenancy";
 
 const Body = z.union([
@@ -31,7 +35,7 @@ function termsFromListing(l: ListingDoc, owner: { name: string; phone: string },
   }.`;
   return draftTerms({
     landlordName: owner.name,
-    landlordPhone: formatPhone(owner.phone),
+    landlordPhone: owner.phone ? formatPhone(owner.phone) : "",
     tenantName: tenant?.name ?? "",
     tenantPhone: tenant ? formatPhone(tenant.phone) : "",
     address,
@@ -47,17 +51,19 @@ function termsFromListing(l: ListingDoc, owner: { name: string; phone: string },
 }
 
 /**
- * Owner starts a rental agreement, pre-filled from the listing. Either from a chat with a tenant,
- * or from the dashboard for a listing, with the tenant chosen later.
+ * The owner, or the agent managing the home, starts a rental agreement pre-filled from the listing. Either from
+ * a chat with a tenant, or from the dashboard for a listing, with the tenant chosen later. With an agent the
+ * owner is still the Landlord who signs; the agent and their charge are written into the text.
  */
 export const POST = handler(async (req) => {
-  const user = await authedAs("landlord");
+  const user = await authedLister();
+  const mode = user.activeRole === "agent" ? "agent" : "landlord";
   const body = await parseBody(req, Body);
 
   let convo = null;
   if (body.conversationId) {
     convo = await Conversation.findById(assertId(body.conversationId)).lean();
-    if (!convo || String(convo.landlord) !== String(user._id)) fail(404, "Conversation not found.");
+    if (!convo || !isManager(convo, user._id) || managerMode(convo) !== mode) fail(404, "Conversation not found.");
     const existing = await Agreement.findOne({ conversation: convo!._id, status: { $nin: ["cancelled", "executed"] } }).select("_id").lean();
     if (existing) return { id: String(existing._id), existing: true };
   }
@@ -65,16 +71,32 @@ export const POST = handler(async (req) => {
   const listingId = convo ? convo.listing : assertId((body as { listingId: string }).listingId);
   const listing = await Listing.findById(listingId).lean<ListingDoc>();
   if (!listing) fail(404, "Listing not found.");
-  if (String(listing!.owner) !== String(user._id)) fail(403, "You can only prepare agreements for your own listings.");
-  if (["pending", "rejected"].includes(listing!.status)) fail(409, "This listing has not been approved yet.");
+  if (!isManager(listing!, user._id) || managerMode(listing!) !== mode) fail(403, "You can only prepare agreements for listings you manage.");
+  if (["awaiting_owner", "pending", "rejected"].includes(listing!.status)) fail(409, "This listing has not been approved yet.");
 
   const tenant = convo ? await User.findById(convo.tenant).select("name phone").lean() : null;
-  const terms = termsFromListing(listing!, { name: user.name, phone: user.phone }, tenant ? { name: tenant.name, phone: tenant.phone } : null, convo?.leadForm?.members ?? null);
+  let owner = { name: user.name, phone: user.phone };
+  let agentBlock = null;
+  if (mode === "agent") {
+    const profile = await requireAgentProfile(user._id);
+    const mandate = await Mandate.findOne({ listing: listing!._id, agent: user._id, status: "active" }).lean();
+    if (!mandate) fail(409, "The owner has not confirmed this arrangement.");
+    const person = await User.findById(listing!.owner).select("name").lean();
+    // The owner's number stays out of the text: the tenant deals with the agent.
+    owner = { name: person?.name || mandate!.ownerName, phone: "" };
+    const fee = plainFee(convo?.feeQuote) ?? plainFee(listing!.agentFee)!;
+    agentBlock = { name: profile.displayName, phone: formatPhone(user.phone), feeType: fee.type, feeValue: fee.value, payer: fee.payer, tenantPortion: fee.tenantPortion, capPercent: maxFeePercent() };
+  }
+  const terms = {
+    ...termsFromListing(listing!, owner, tenant ? { name: tenant.name, phone: tenant.phone } : null, convo?.leadForm?.members ?? null),
+    ...(agentBlock ? { agent: agentBlock } : {}),
+  };
 
   const a = await Agreement.create({
     number: agreementNumber(),
     listing: listing!._id,
-    landlord: user._id,
+    landlord: listing!.owner,
+    agent: listing!.agent ?? null,
     tenant: convo?.tenant ?? null,
     conversation: convo?._id ?? null,
     terms,

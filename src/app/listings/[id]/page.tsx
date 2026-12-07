@@ -3,21 +3,27 @@ import Link from "next/link";
 import { notFound } from "next/navigation";
 import { isValidObjectId } from "mongoose";
 import { ChevronRight, MapPin } from "lucide-react";
+import { AgentCard } from "@/components/agent-card";
 import { FacilityIcon } from "@/components/facility-icon";
 import { Gallery } from "@/components/gallery";
+import { JsonLd } from "@/components/json-ld";
 import { ListingCard } from "@/components/listing-card";
 import { AreaMap } from "@/components/map";
 import { PartyCard } from "@/components/party-card";
 import { Notice } from "@/components/ui";
 import { commuteMinutes, distanceKm, getArea } from "@/lib/areas";
 import { modeOf } from "@/lib/account-mode";
+import { publicAgent } from "@/lib/agent-public";
+import { maxFeePercent } from "@/lib/agents";
 import { getCurrentUser, isAdmin } from "@/lib/auth";
 import { ELECTRICITY, ELIGIBILITY, FACILITIES, FURNISHING, GAS, LISTING_STATUS, UNIT_TYPES } from "@/lib/constants";
 import { connectDB } from "@/lib/db";
 import { formatBDT, formatDate, formatDateTime, formatMonth, timeAgo } from "@/lib/format";
+import { feeRate, feeShares, payerText, plainFee } from "@/lib/fees";
 import { computeMatch, hasPreferences, toDTO } from "@/lib/listings";
-import { Conversation, Listing, Tenancy, User, Viewing, type ListingDoc } from "@/lib/models";
+import { Conversation, Listing, Tenancy, Viewing, type ListingDoc } from "@/lib/models";
 import { partyProfile } from "@/lib/people";
+import { isManager as manages, managerMode, sameId } from "@/lib/roles-on-record";
 import { viewingQueue } from "@/lib/tenancy";
 import { trustViewFor } from "@/lib/trust";
 import { ContactPanel } from "./contact-panel";
@@ -34,6 +40,7 @@ export async function generateMetadata({ params }: PageProps<"/listings/[id]">):
   return {
     title: `${doc.title} · ${formatBDT(doc.rent)}/month`,
     description: doc.description.slice(0, 160),
+    alternates: { canonical: `/listings/${doc._id}` },
     openGraph: { images: doc.images[0]?.url ? [doc.images[0].url] : [] },
   };
 }
@@ -44,34 +51,43 @@ export default async function ListingPage({ params }: PageProps<"/listings/[id]"
   if (!doc) notFound();
 
   const user = await getCurrentUser();
-  const isOwner = !!user && String(doc.owner) === String(user._id);
-  const privileged = isOwner || isAdmin(user);
-  // Who is looking decides what the page offers: tenant actions only in the tenant account, owner tools only in the owner account.
+  const agented = !!doc.agent;
+  // The handler is whoever manages the listing: the agent where there is one, otherwise the owner.
+  const isHandler = !!user && manages(doc, user._id);
+  // The legal owner of an agent-managed home: may look, but the agent does the work.
+  const isClientOwner = !!user && agented && sameId(doc.owner, user._id);
+  const involved = isHandler || isClientOwner;
+  const privileged = involved || isAdmin(user);
+  // Who is looking decides what the page offers: tenant actions only in the tenant account, listing tools only in the handling account.
   const viewer = modeOf(user) ?? "guest";
   const renter = viewer === "guest" || viewer === "tenant";
-  if (["pending", "rejected"].includes(doc.status) && !privileged) notFound();
+  if (["awaiting_owner", "pending", "rejected"].includes(doc.status) && !privileged) notFound();
 
   const l = toDTO(doc, { privileged });
   const available = l.status === "live";
-  const [owner, convo, similar, ownerLive, upcoming, ownerTrust, ownerProfile, queue, myTenancy] = await Promise.all([
-    User.findById(doc.owner).select("name createdAt isAgent agencyName").lean(),
-    user && !isOwner ? Conversation.findOne({ listing: doc._id, tenant: user._id }).select("_id").lean() : null,
+  const [agent, convo, similar, ownerLive, upcoming, ownerTrust, ownerProfile, queue, myTenancy] = await Promise.all([
+    agented ? publicAgent(doc.agent) : null,
+    user && !involved ? Conversation.findOne({ listing: doc._id, tenant: user._id, agent: doc.agent ?? null }).select("_id").lean() : null,
     Listing.find({ status: "live", _id: { $ne: doc._id }, $or: [{ area: doc.area }, { type: doc.type }] })
       .sort({ qualityScore: -1 })
       .limit(24)
       .lean<ListingDoc[]>(),
-    Listing.countDocuments({ owner: doc.owner, status: "live" }),
-    user && !isOwner
+    agented ? 0 : Listing.countDocuments({ owner: doc.owner, agent: null, status: "live" }),
+    user && !involved
       ? Viewing.findOne({ listing: doc._id, tenant: user._id, status: { $in: ["requested", "confirmed"] }, endsAt: { $gt: new Date() } })
           .sort({ startsAt: 1 })
           .lean()
       : null,
-    trustViewFor(user?._id, doc.owner, "landlord"),
-    partyProfile(doc.owner, "landlord"),
+    agented ? null : trustViewFor(user?._id, doc.owner, "landlord"),
+    // With an agent, the owner's name and profile are not published.
+    agented ? null : partyProfile(doc.owner, "landlord"),
     viewingQueue(doc._id, user?._id),
-    user && !isOwner ? Tenancy.findOne({ listing: doc._id, tenant: user._id, status: { $ne: "ended" } }).select("_id").lean() : null,
+    user && !involved ? Tenancy.findOne({ listing: doc._id, tenant: user._id, status: { $ne: "ended" } }).select("_id").lean() : null,
   ]);
-  if (!isOwner && available) await Listing.updateOne({ _id: doc._id }, { $inc: { "stats.views": 1 } });
+  const fee = agented ? plainFee(doc.agentFee) : null;
+  const charge = fee ? { rate: feeRate(fee), payer: payerText(fee), ...feeShares(fee, doc.rent, maxFeePercent()) } : null;
+  const handler = agented ? "agent" : "owner";
+  if (!involved && available) await Listing.updateOne({ _id: doc._id }, { $inc: { "stats.views": 1 } });
 
   const prefs = hasPreferences(user?.preferences) ? user!.preferences : null;
   const match = prefs && renter ? computeMatch(l, prefs) : null;
@@ -94,6 +110,19 @@ export default async function ListingPage({ params }: PageProps<"/listings/[id]"
 
   return (
     <div className="container-page pb-10 pt-6">
+      {available && (
+        <JsonLd
+          data={{
+            "@context": "https://schema.org",
+            "@type": "Product",
+            name: l.title,
+            description: doc.description.slice(0, 500),
+            ...(doc.images[0]?.url && { image: new URL(doc.images[0].url, process.env.NEXT_PUBLIC_SITE_URL || "http://localhost:3000").href }),
+            category: UNIT_TYPES[l.type],
+            offers: { "@type": "Offer", price: l.rent, priceCurrency: "BDT", availability: "https://schema.org/InStock", areaServed: `${l.areaName}, Dhaka` },
+          }}
+        />
+      )}
       {/* Breadcrumb */}
       <nav className="flex items-center gap-1 text-[13px] text-ink-500" aria-label="Breadcrumb">
         <Link href="/search" className="hover:text-ink-900">Search</Link>
@@ -108,10 +137,15 @@ export default async function ListingPage({ params }: PageProps<"/listings/[id]"
           You rent this home through ToLet Dhaka. <Link href="/my-home" className="link">Go to My home</Link> for your agreement, rent dates and moving out.
         </Notice>
       )}
+      {isClientOwner && viewer === "landlord" && (
+        <Notice tone="brand" className="mt-4" title="An agent manages this listing for you">
+          {agent?.name ?? "Your agent"} answers tenants and arranges visits. <Link href="/dashboard#agents" className="link">See the arrangement</Link>.
+        </Notice>
+      )}
       {l.status !== "live" && !myTenancy && (
         <Notice tone={privileged ? "neutral" : "amber"} className="mt-4">
           {privileged
-            ? `Status: ${LISTING_STATUS[l.status]}. ${l.status === "pending" ? "Only you and moderators can see this page until it is approved." : ""}`
+            ? `Status: ${LISTING_STATUS[l.status]}. ${l.status === "pending" ? "Only you and moderators can see this page until it is approved." : l.status === "awaiting_owner" ? "It goes live only after the owner confirms." : ""}`
             : l.status === "rented"
               ? "This home has been rented. Similar homes are below."
               : "This home is no longer available. Similar homes are below."}
@@ -123,7 +157,7 @@ export default async function ListingPage({ params }: PageProps<"/listings/[id]"
           <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[13px] text-ink-500">
             <span className="font-medium text-ink-700">{UNIT_TYPES[l.type]}</span>
             <span>·</span>
-            <span>{l.isAgent ? "Listed by an agent" : "Listed by the owner"}</span>
+            <span>{agented ? `Managed by ${agent?.name ?? "an agent"}` : "Listed by the owner"}</span>
             {l.negotiable && (
               <>
                 <span>·</span>
@@ -135,7 +169,7 @@ export default async function ListingPage({ params }: PageProps<"/listings/[id]"
           <p className="mt-2 flex items-center gap-1.5 text-[15px] text-ink-600">
             <MapPin className="h-4 w-4 text-ink-500" />
             {[l.buildingName, l.houseNo, l.road, l.block && `Block ${l.block}`, l.areaName].filter(Boolean).join(", ")}
-            <span className="font-bangla text-ink-500">· {l.areaNameBn}</span>
+            <span className="font-bangla text-ink-500 max-sm:hidden">· {l.areaNameBn}</span>
           </p>
           {l.landmark && <p className="mt-1 pl-[22px] text-sm text-ink-500">Near {l.landmark.replace(/^near\s+/i, "")}</p>}
         </div>
@@ -171,7 +205,7 @@ export default async function ListingPage({ params }: PageProps<"/listings/[id]"
           )}
 
           <Section title="About this home">
-            <p className="max-w-prose whitespace-pre-line text-[15.5px] leading-[1.75] text-ink-700">{l.description || "The owner has not added a description."}</p>
+            <p className="max-w-prose whitespace-pre-line text-[15.5px] leading-[1.75] text-ink-700">{l.description || "No description has been added."}</p>
           </Section>
 
           {l.facilities.length > 0 && (
@@ -222,22 +256,27 @@ export default async function ListingPage({ params }: PageProps<"/listings/[id]"
             </div>
             <p className="mt-3 text-[13px] text-ink-500">
               {l.exactLocation
-                ? "Exact pin, visible to you as the owner or a moderator."
-                : `Approximate location in ${l.areaName}. The owner shares the house number once you get in touch.`}
+                ? "Exact pin, visible only to those handling this listing and moderators."
+                : `Approximate location in ${l.areaName}. The ${handler} shares the house number once you get in touch.`}
             </p>
           </Section>
 
-          {/* Owner */}
-          <Section title={l.isAgent ? "About the agent" : "About the owner"}>
-            {ownerProfile ? (
+          <Section title={agented ? "About the agent" : "About the owner"}>
+            {agent ? (
+              <>
+                <AgentCard agent={agent} />
+                <p className="mt-3 max-w-prose text-[13px] leading-relaxed text-ink-500">
+                  The agent arranges visits and answers questions for the owner. The agreement is between you and the owner.
+                </p>
+              </>
+            ) : ownerProfile ? (
               <PartyCard
                 profile={ownerProfile}
                 role="landlord"
-                trust={user && !isOwner ? ownerTrust : null}
+                trust={user && !involved ? ownerTrust : null}
                 extra={
                   <p className="mt-3 text-[13px] text-ink-500">
                     {ownerLive} live {ownerLive === 1 ? "listing" : "listings"}
-                    {owner?.isAgent ? " · Agent" : ""}
                     {!user && " · Log in to see reviews from previous tenants"}
                   </p>
                 }
@@ -261,7 +300,11 @@ export default async function ListingPage({ params }: PageProps<"/listings/[id]"
             callTo={l.callTo}
             eligibility={l.eligibility}
             signedIn={!!user}
-            isOwner={isOwner}
+            isHandler={isHandler}
+            isClientOwner={isClientOwner}
+            handlerMode={managerMode(doc)}
+            agentName={agented ? (agent?.name ?? "the agent") : null}
+            charge={charge}
             viewer={viewer}
             saved={favs.has(l.id)}
             conversationId={convo ? String(convo._id) : null}
@@ -276,7 +319,9 @@ export default async function ListingPage({ params }: PageProps<"/listings/[id]"
             }
           />
           <p className="mt-4 px-1 text-[13px] leading-relaxed text-ink-500">
-            Visit in daylight, ask to see the owner’s ownership papers or a utility bill, and sign the agreement here before paying any advance.
+            {agented
+              ? "Visit in daylight, ask to see the owner’s ownership papers or a utility bill, and pay nothing to anyone before you and the owner have signed the agreement here."
+              : "Visit in daylight, ask to see the owner’s ownership papers or a utility bill, and sign the agreement here before paying any advance."}
           </p>
         </aside>
       </div>

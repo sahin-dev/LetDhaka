@@ -9,6 +9,7 @@
     "start": "next start",
     "lint": "eslint",
     "typecheck": "tsc --noEmit",
+    "test:e2e": "node tests/e2e/run.mjs",
     "seed": "tsx scripts/seed.ts"
   },
   "dependencies": {

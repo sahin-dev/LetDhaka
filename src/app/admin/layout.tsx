@@ -17,6 +17,8 @@ export default async function AdminLayout({ children }: { children: React.ReactN
     reports: { count: q.reports.count, overdue: q.reports.overdue },
     identity: { count: q.identity.count, overdue: q.identity.overdue },
     messages: { count: q.messages.count, overdue: q.messages.overdue },
+    agents: { count: q.agents.count, overdue: q.agents.overdue },
+    disputes: { count: q.disputes.count, overdue: q.disputes.overdue },
   };
   return (
     <div className="container-page py-6 lg:py-10">

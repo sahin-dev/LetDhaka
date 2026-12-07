@@ -7,10 +7,10 @@ import { createPortal } from "react-dom";
 import { Bell, ChevronDown, Menu, MessageSquare, X } from "lucide-react";
 import { Avatar, ButtonLink, cn } from "./ui";
 import { AccountToggle } from "./account-switch";
-import { MODE_LABEL, type AccountMode } from "@/lib/account-mode";
+import { MODE_LABEL, type AccountMode, type MemberMode } from "@/lib/account-mode";
 import { formatPhone, timeAgo } from "@/lib/format";
 
-type Me = { name: string; phone: string; mode: AccountMode } | null;
+type Me = { name: string; phone: string; mode: AccountMode; modes: MemberMode[] } | null;
 type NavItem = { href: string; label: string };
 
 const PUBLIC_NAV: NavItem[] = [
@@ -32,6 +32,13 @@ const NAV: Record<AccountMode, NavItem[]> = {
     { href: "/messages", label: "Enquiries" },
     { href: "/agreements", label: "Agreements" },
   ],
+  agent: [
+    { href: "/agent", label: "Dashboard" },
+    { href: "/agent/listings", label: "Listings" },
+    { href: "/messages", label: "Enquiries" },
+    { href: "/viewings", label: "Viewings" },
+    { href: "/agreements", label: "Agreements" },
+  ],
   admin: [{ href: "/admin", label: "Admin console" }],
 };
 
@@ -46,12 +53,14 @@ const MENU: Record<AccountMode, { title: string; items: NavItem[] }[]> = {
         { href: "/saved", label: "Saved homes and searches" },
         { href: "/for-you", label: "Matched for you" },
         { href: "/preferences", label: "Home preferences" },
+        { href: "/agents", label: "Find an agent" },
       ],
     },
     {
       title: "Account",
       items: [
         { href: "/account", label: "Profile and verification" },
+        { href: "/become-agent", label: "Become an agent" },
         { href: "/plans", label: "ToLet Plus" },
       ],
     },
@@ -64,13 +73,36 @@ const MENU: Record<AccountMode, { title: string; items: NavItem[] }[]> = {
         { href: "/dashboard/listings/new", label: "List a property" },
         { href: "/viewings", label: "Viewings" },
         { href: "/agreements", label: "Agreements" },
+        { href: "/agents", label: "Find an agent" },
       ],
     },
     {
       title: "Account",
       items: [
         { href: "/account", label: "Profile and verification" },
+        { href: "/become-agent", label: "Become an agent" },
         { href: "/plans", label: "ToLet Plus" },
+      ],
+    },
+  ],
+  agent: [
+    {
+      title: "Agency work",
+      items: [
+        { href: "/agent", label: "Dashboard" },
+        { href: "/agent/listings", label: "Listings" },
+        { href: "/agent/listings/new", label: "List a home for an owner" },
+        { href: "/agent/clients", label: "Clients and owners" },
+        { href: "/viewings", label: "Viewings" },
+        { href: "/agreements", label: "Agreements" },
+        { href: "/agent/earnings", label: "Charges and earnings" },
+      ],
+    },
+    {
+      title: "Account",
+      items: [
+        { href: "/agent/profile", label: "Agent profile and areas" },
+        { href: "/account", label: "Profile and verification" },
       ],
     },
   ],
@@ -86,6 +118,7 @@ const MOBILE_EXTRA: Record<AccountMode, NavItem[]> = {
     { href: "/messages", label: "Messages" },
   ],
   landlord: [{ href: "/messages", label: "Enquiries and messages" }],
+  agent: [{ href: "/messages", label: "Enquiries and messages" }],
   admin: [],
 };
 
@@ -110,7 +143,7 @@ function useClickOutside<T extends HTMLElement>(
 }
 
 const isActive = (path: string, href: string) =>
-  path === href || (href !== "/" && path.startsWith(`${href}/`));
+  path === href || (href !== "/" && href !== "/agent" && path.startsWith(`${href}/`));
 
 export function HeaderNav({ mode }: { mode: AccountMode | null }) {
   const path = usePathname();
@@ -154,6 +187,7 @@ type Feed = {
   unread: number;
   unreadChats: number;
   otherUnread: number;
+  otherByMode: Partial<Record<MemberMode, number>>;
   items: Notif[];
 };
 
@@ -163,6 +197,7 @@ function useFeed(enabled: boolean) {
     unread: 0,
     unreadChats: 0,
     otherUnread: 0,
+    otherByMode: {},
     items: [],
   });
   const path = usePathname();
@@ -295,10 +330,12 @@ function NotificationsBell({
             </div>
             {mode !== "admin" && data.otherUnread > 0 && (
               <p className="border-t border-ink-100 bg-ink-50 px-4 py-2.5 text-[13px] text-ink-600">
-                {data.otherUnread} new in your{" "}
-                {mode === "tenant" ? "owner" : "tenant"} account. Switch from
-                the account menu to see {data.otherUnread === 1 ? "it" : "them"}
-                .
+                {Object.entries(data.otherByMode ?? {})
+                  .filter(([, n]) => n > 0)
+                  .map(([m, n]) => `${n} new in your ${MODE_LABEL[m as MemberMode].toLowerCase()} account`)
+                  .join(", ")}
+                . Switch from the account menu to see{" "}
+                {data.otherUnread === 1 ? "it" : "them"}.
               </p>
             )}
           </div>
@@ -320,11 +357,11 @@ function useLogout() {
 /** The account card at the top of the menu: who is signed in, which account, and the switch. */
 function AccountHead({
   me,
-  otherUnread,
+  unread,
   onSwitch,
 }: {
   me: NonNullable<Me>;
-  otherUnread: number;
+  unread: Feed["otherByMode"];
   onSwitch?: () => void;
 }) {
   return (
@@ -349,7 +386,8 @@ function AccountHead({
         <div className="mt-3">
           <AccountToggle
             mode={me.mode}
-            otherUnread={otherUnread}
+            modes={me.modes}
+            unread={unread ?? {}}
             onDone={onSwitch}
           />
         </div>
@@ -370,7 +408,9 @@ export function ModePill({
       ? "bg-ink-900 text-white"
       : mode === "landlord"
         ? "bg-brand-50 text-brand-800 ring-1 ring-brand-200"
-        : "bg-ink-100 text-ink-700";
+        : mode === "agent"
+          ? "bg-blue-50 text-blue-800 ring-1 ring-blue-200"
+          : "bg-ink-100 text-ink-700";
   return (
     <span
       className={cn(
@@ -387,9 +427,11 @@ export function ModePill({
 function UserMenu({
   me,
   otherUnread,
+  unread,
 }: {
   me: NonNullable<Me>;
   otherUnread: number;
+  unread: Feed["otherByMode"];
 }) {
   const [open, setOpen] = useState(false);
   const ref = useClickOutside<HTMLDivElement>(open, () => setOpen(false));
@@ -412,7 +454,7 @@ function UserMenu({
         <div className="absolute right-0 top-11 w-72 animate-fade-in overflow-hidden rounded-xl border border-ink-200 bg-white shadow-lift">
           <AccountHead
             me={me}
-            otherUnread={otherUnread}
+            unread={unread}
             onSwitch={() => setOpen(false)}
           />
           <div className="max-h-[70vh] overflow-y-auto py-1">
@@ -455,7 +497,8 @@ export function HeaderActions({ me }: { me: Me }) {
   const feed = useFeed(!!me);
   const otherUnread = me && me.mode !== "admin" ? feed[0].otherUnread : 0;
   // Guests see the owner call to action; tenant accounts reach it through the account switch.
-  const showListCta = !me || me.mode === "landlord";
+  const showListCta = !me || me.mode === "landlord" || me.mode === "agent";
+  const listHref = me?.mode === "agent" ? "/agent/listings/new" : "/dashboard/listings/new";
 
   useEffect(() => {
     document.body.style.overflow = mobile ? "hidden" : "";
@@ -469,7 +512,7 @@ export function HeaderActions({ me }: { me: Me }) {
       {showListCta && (
         <span className="hidden md:block">
           <ButtonLink
-            href="/dashboard/listings/new"
+            href={listHref}
             variant={me ? "primary" : "secondary"}
             size="sm"
           >
@@ -481,7 +524,7 @@ export function HeaderActions({ me }: { me: Me }) {
         <>
           <NotificationsBell mode={me.mode} feed={feed} />
           <span className="hidden lg:block">
-            <UserMenu me={me} otherUnread={otherUnread} />
+            <UserMenu me={me} otherUnread={otherUnread} unread={feed[0].otherByMode} />
           </span>
         </>
       ) : (
@@ -536,7 +579,7 @@ export function HeaderActions({ me }: { me: Me }) {
               {me && (
                 <AccountHead
                   me={me}
-                  otherUnread={otherUnread}
+                  unread={feed[0].otherByMode}
                   onSwitch={() => setMobile(false)}
                 />
               )}
@@ -579,7 +622,7 @@ export function HeaderActions({ me }: { me: Me }) {
               <div className="space-y-2 border-t border-ink-100 p-4">
                 {showListCta && (
                   <ButtonLink
-                    href="/dashboard/listings/new"
+                    href={listHref}
                     variant="dark"
                     className="w-full"
                   >

@@ -1,7 +1,8 @@
 import { z } from "zod";
 import { assertId, authedAs, fail, handler, parseBody } from "@/lib/api";
-import { REPORT_REASONS, type ReportReason } from "@/lib/constants";
+import { AGENT_ONLY_REASONS, OWNER_ONLY_REASONS, REPORT_REASONS, type ReportReason } from "@/lib/constants";
 import { Listing, Notification, Report } from "@/lib/models";
+import { managerMode, managerOf, sameId } from "@/lib/roles-on-record";
 
 const Body = z.object({
   reason: z.enum(Object.keys(REPORT_REASONS) as [ReportReason, ...ReportReason[]]),
@@ -14,7 +15,8 @@ export const POST = handler(async (req, ctx: RouteContext<"/api/listings/[id]/re
   const body = await parseBody(req, Body);
   const listing = await Listing.findById(assertId(id));
   if (!listing) fail(404, "Listing not found.");
-  if (String(listing!.owner) === String(user._id)) fail(400, "You cannot report your own listing.");
+  if (sameId(listing!.owner, user._id) || sameId(listing!.agent, user._id)) fail(400, "You cannot report your own listing.");
+  if ((listing!.agent ? OWNER_ONLY_REASONS : AGENT_ONLY_REASONS).includes(body.reason)) fail(400, "That reason does not apply to this listing.");
 
   const exists = await Report.exists({ listing: id, reporter: user._id });
   if (exists) fail(409, "You have already reported this listing. Our team is reviewing it.");
@@ -28,12 +30,12 @@ export const POST = handler(async (req, ctx: RouteContext<"/api/listings/[id]/re
       listing!.moderation.flags = Array.from(new Set([...(listing!.moderation.flags ?? []), "reported_rented"]));
       await listing!.save();
       await Notification.create({
-        user: listing!.owner,
-        audience: "landlord",
+        user: managerOf(listing!),
+        audience: managerMode(listing!),
         kind: "listing_paused",
         title: "Your listing was paused",
         body: `Tenants reported “${listing!.title}” as already rented. Resume it from your dashboard if it is still available.`,
-        link: "/dashboard",
+        link: listing!.agent ? "/agent/listings" : "/dashboard",
       });
     }
   }

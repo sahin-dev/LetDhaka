@@ -7,7 +7,7 @@ import { requireAdmin } from "@/lib/auth";
 import { IDENTITY_STATUS, type IdentityStatus } from "@/lib/constants";
 import { formatDate, formatPhone, timeAgo } from "@/lib/format";
 import type { MongoQuery } from "@/lib/listings";
-import { Listing, User } from "@/lib/models";
+import { AgentProfile, Listing, User } from "@/lib/models";
 import { AdminHeader, DataTable, FilterBar, Pager, td, th } from "../admin-ui";
 
 export const metadata: Metadata = { title: "Users" };
@@ -22,8 +22,7 @@ export default async function AdminUsers({ searchParams }: { searchParams: Admin
   const id = param(sp, "id");
 
   const filter: MongoQuery = {};
-  if (["tenant", "landlord", "admin"].includes(role)) filter.roles = role;
-  if (role === "agent") filter.isAgent = true;
+  if (["tenant", "landlord", "agent", "admin"].includes(role)) filter.roles = role;
   if (["active", "suspended"].includes(status)) filter.status = status;
   if (id in IDENTITY_STATUS) filter["identity.status"] = id;
   if (q) {
@@ -31,11 +30,15 @@ export default async function AdminUsers({ searchParams }: { searchParams: Admin
     if (isValidObjectId(q)) filter._id = q;
     // Phone numbers are stored as +8801XXXXXXXXX; match any part typed as 017…, 88017… or +88017….
     else if (/^[\d\s+-]+$/.test(q) && digits.length >= 4) filter.phone = new RegExp(escapeRegex(digits.replace(/^(00)?88/, "").replace(/^0/, "")));
-    else filter.$or = [{ name: new RegExp(escapeRegex(q), "i") }, { agencyName: new RegExp(escapeRegex(q), "i") }];
+    else {
+      const rx = new RegExp(escapeRegex(q), "i");
+      const trading = await AgentProfile.find({ displayName: rx }).distinct("user");
+      filter.$or = [{ name: rx }, { _id: { $in: trading } }];
+    }
   }
 
   const [users, total] = await Promise.all([
-    User.find(filter).sort({ createdAt: -1 }).skip(skip).limit(limit).select("name phone roles isAgent agencyName status identity.status createdAt lastSeenAt").lean(),
+    User.find(filter).sort({ createdAt: -1 }).skip(skip).limit(limit).select("name phone roles status identity.status createdAt lastSeenAt").lean(),
     User.countDocuments(filter),
   ]);
   const listingCounts = await Listing.aggregate<{ _id: unknown; n: number }>([
@@ -50,7 +53,7 @@ export default async function AdminUsers({ searchParams }: { searchParams: Admin
       <FilterBar
         action="/admin/users"
         q={q}
-        placeholder="Name, agency or phone number"
+        placeholder="Name, agent name or phone number"
         selects={[
           {
             name: "role",
@@ -100,7 +103,8 @@ export default async function AdminUsers({ searchParams }: { searchParams: Admin
                 ) : (
                   <>
                     <Badge>Tenant</Badge>
-                    {u.roles.includes("landlord") && <Badge tone="brand">{u.isAgent ? "Agent" : "Owner"}</Badge>}
+                    {u.roles.includes("landlord") && <Badge tone="brand">Owner</Badge>}
+                    {u.roles.includes("agent") && <Badge tone="blue">Agent</Badge>}
                   </>
                 )}
               </div>

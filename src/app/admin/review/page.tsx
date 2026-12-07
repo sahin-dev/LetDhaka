@@ -5,9 +5,10 @@ import { Badge, EmptyState } from "@/components/ui";
 import { pageOf, type AdminSearchParams } from "@/lib/admin";
 import { requireAdmin } from "@/lib/auth";
 import { ADMIN_SLA_HOURS, IDENTITY_STATUS, UNIT_TYPES, type IdentityStatus } from "@/lib/constants";
+import { feeRate, payerText } from "@/lib/fees";
 import { formatBDT, formatPhone, timeAgo } from "@/lib/format";
 import { FLAG_LABELS, toDTO } from "@/lib/listings";
-import { Listing, Report, User, type ListingDoc } from "@/lib/models";
+import { AgentProfile, Listing, Mandate, Report, User, type ListingDoc } from "@/lib/models";
 import { ReviewActions } from "../actions";
 import { AdminHeader, Age, Pager } from "../admin-ui";
 
@@ -22,8 +23,15 @@ export default async function ReviewQueue({ searchParams }: { searchParams: Admi
     Listing.countDocuments(filter),
   ]);
   const ownerIds = [...new Set(docs.map((d) => String(d.owner)))];
+  const agentIds = docs.flatMap((d) => (d.agent ? [d.agent] : []));
+  const [agents, mandates] = await Promise.all([
+    AgentProfile.find({ user: { $in: agentIds } }).select("user displayName").lean(),
+    Mandate.find({ listing: { $in: docs.map((d) => d._id) }, status: "active" }).select("listing confirmedAt").lean(),
+  ]);
+  const agentName = new Map(agents.map((a) => [String(a.user), a.displayName]));
+  const confirmed = new Map(mandates.map((m) => [String(m.listing), m.confirmedAt]));
   const [owners, ownerListings] = await Promise.all([
-    User.find({ _id: { $in: ownerIds } }).select("name phone isAgent createdAt identity.status status").lean(),
+    User.find({ _id: { $in: ownerIds } }).select("name phone createdAt identity.status status").lean(),
     Listing.find({ owner: { $in: ownerIds } }).select("owner status").lean(),
   ]);
   const reported = await Report.aggregate<{ _id: unknown; n: number }>([
@@ -54,8 +62,10 @@ export default async function ReviewQueue({ searchParams }: { searchParams: Admi
         <ul className="mt-6 space-y-3">
           {docs.map((d) => {
             const l = toDTO(d, { privileged: true });
-            const owner = ownerMap.get(l.ownerId);
-            const h = track.get(l.ownerId);
+            const ownerId = String(d.owner);
+            const owner = ownerMap.get(ownerId);
+            const h = track.get(ownerId);
+            const ok = confirmed.get(l.id);
             const reports = h?.reports ?? 0;
             const idStatus = (owner?.identity?.status ?? "none") as IdentityStatus;
             return (
@@ -82,12 +92,22 @@ export default async function ReviewQueue({ searchParams }: { searchParams: Admi
                     {UNIT_TYPES[l.type]} · {l.areaName} · {formatBDT(l.rent)}/month · total {formatBDT(l.totalMonthlyCost)} · {l.images.length} photos
                   </div>
                   <p className="mt-2 line-clamp-3 text-sm leading-relaxed text-ink-600">{l.description || <em>No description</em>}</p>
+                  {d.agent && (
+                    <div className="mt-3 rounded-lg bg-ink-50 px-3 py-2 text-[13px] text-ink-600">
+                      Listed by agent{" "}
+                      <Link href={`/admin/agents?id=${d.agent}`} className="font-medium text-ink-900 hover:underline">
+                        {agentName.get(String(d.agent)) ?? "Unknown"}
+                      </Link>
+                      {l.agentFee && ` · charge ${feeRate(l.agentFee)}, ${payerText(l.agentFee)}`}
+                      {ok ? <span> · owner confirmed {timeAgo(ok)}</span> : <span className="font-medium text-red-700"> · owner has not confirmed</span>}
+                    </div>
+                  )}
                   <div className="mt-3 rounded-lg bg-ink-50 px-3 py-2 text-[13px] text-ink-600">
-                    <Link href={`/admin/users/${l.ownerId}`} className="font-medium text-ink-900 hover:underline">
+                    <Link href={`/admin/users/${ownerId}`} className="font-medium text-ink-900 hover:underline">
                       {owner?.name || "Unnamed owner"}
                     </Link>{" "}
                     · {owner ? formatPhone(owner.phone) : "?"}
-                    {owner?.isAgent ? " · Agent" : ""} · {IDENTITY_STATUS[idStatus]} · joined {owner ? timeAgo(owner.createdAt) : "?"}
+                    {" "}· {IDENTITY_STATUS[idStatus]} · joined {owner ? timeAgo(owner.createdAt) : "?"}
                     {h && h.total > 1 && ` · ${h.total} listings`}
                     {!!h?.rejected && <span className="font-medium text-red-700"> · {h.rejected} rejected before</span>}
                     {reports > 0 && <span className="font-medium text-red-700"> · {reports} reports on their listings</span>}

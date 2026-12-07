@@ -6,7 +6,8 @@ import { ButtonLink, EmptyState, PageHeader, StatusDot, cn } from "@/components/
 import { requireMember } from "@/lib/auth";
 import { VIEWING_STATUS, WEEKDAYS, type ViewingStatus } from "@/lib/constants";
 import { formatDateTime, formatTime } from "@/lib/format";
-import { Listing, User, Viewing, type ViewingDoc } from "@/lib/models";
+import { AgentProfile, Listing, User, Viewing, type ViewingDoc } from "@/lib/models";
+import { listingsOf, managerOf, recordsOf, sideOf } from "@/lib/roles-on-record";
 import { normalizeViewing } from "@/lib/schedule";
 import { partyProfiles } from "@/lib/people";
 import { ordinal, viewingQueues } from "@/lib/tenancy";
@@ -26,32 +27,35 @@ const TONE: Record<ViewingStatus, "brand" | "amber" | "neutral" | "red" | "blue"
 export default async function ViewingsPage() {
   const { user, mode } = await requireMember("/viewings");
   const now = new Date();
-  // Tenant account: viewings you booked. Owner account: viewings of your homes, and your viewing hours.
+  // Tenant account: visits you booked. Owner and agent accounts: visits to homes you handle, and your hours.
+  const handling = mode !== "tenant";
   const [viewings, myListings] = await Promise.all([
-    Viewing.find({ [mode]: user._id })
+    Viewing.find(recordsOf(mode, user._id))
       .sort({ startsAt: 1 })
       .limit(200)
       .lean<ViewingDoc[]>(),
-    mode === "landlord"
-      ? Listing.find({ owner: user._id, status: { $in: ["live", "paused"] } })
+    mode !== "tenant"
+      ? Listing.find({ ...listingsOf(mode, user._id), status: { $in: ["live", "paused"] } })
           .select("title area viewing status")
           .sort({ updatedAt: -1 })
           .lean()
       : [],
   ]);
-  const [listings, people] = await Promise.all([
+  const [listings, people, agents] = await Promise.all([
     Listing.find({ _id: { $in: viewings.map((v) => v.listing) } }).select("title images area houseNo road buildingName").lean(),
-    User.find({ _id: { $in: viewings.flatMap((v) => [v.tenant, v.landlord]) } }).select("name agencyName").lean(),
+    User.find({ _id: { $in: viewings.flatMap((v) => [v.tenant, managerOf(v)]) } }).select("name").lean(),
+    AgentProfile.find({ user: { $in: viewings.map((v) => v.agent).filter(Boolean) } }).select("user displayName").lean(),
   ]);
   const lMap = new Map(listings.map((l) => [String(l._id), l]));
   const [queues, tenantProfiles] = await Promise.all([
     viewingQueues([...new Set(viewings.map((v) => String(v.listing)))]),
-    partyProfiles(viewings.filter((v) => String(v.landlord) === String(user._id)).map((v) => v.tenant), "tenant"),
+    partyProfiles(handling ? viewings.map((v) => v.tenant) : [], "tenant"),
   ]);
-  const pMap = new Map(people.map((p) => [String(p._id), p.agencyName || p.name]));
+  const pMap = new Map(people.map((p) => [String(p._id), p.name]));
+  for (const a of agents) pMap.set(String(a.user), a.displayName);
 
   const isOpen = (v: ViewingDoc) => ["requested", "confirmed"].includes(v.status) && v.endsAt > now;
-  const roleOf = (v: ViewingDoc) => (String(v.landlord) === String(user._id) ? "landlord" : "tenant") as "landlord" | "tenant";
+  const roleOf = (v: ViewingDoc) => sideOf(v, user._id)!;
   const waitingOn = (v: ViewingDoc) => (v.proposedBy === "tenant" ? "landlord" : "tenant") as "landlord" | "tenant";
 
   const needsReply = viewings.filter((v) => isOpen(v) && v.status === "requested" && waitingOn(v) === roleOf(v));
@@ -60,7 +64,7 @@ export default async function ViewingsPage() {
 
   // Owners with ToLet Plus see the track record of tenants who asked for a viewing.
   const trust = new Map<string, TrustView>();
-  for (const v of needsReply.filter((x) => roleOf(x) === "landlord")) {
+  for (const v of needsReply.filter((x) => mode === "landlord" && roleOf(x) === "landlord")) {
     const k = String(v.tenant);
     if (!trust.has(k)) trust.set(k, await trustViewFor(user._id, v.tenant, "tenant"));
   }
@@ -68,12 +72,15 @@ export default async function ViewingsPage() {
   const card = (v: ViewingDoc) => {
     const role = roleOf(v);
     const l = lMap.get(String(v.listing));
-    const other = pMap.get(String(role === "landlord" ? v.tenant : v.landlord)) || (role === "landlord" ? "Tenant" : "Owner");
+    const handler = v.agent ? "agent" : "owner";
+    const other = pMap.get(String(role === "landlord" ? v.tenant : managerOf(v))) || (role === "landlord" ? "Tenant" : v.agent ? "Agent" : "Owner");
     const t = trust.get(String(v.tenant));
     const q = queues.get(String(v.listing)) ?? [];
     const pos = q.indexOf(String(v.tenant)) + 1;
     const profile = role === "landlord" ? tenantProfiles.get(String(v.tenant)) : null;
     const open = isOpen(v);
+    // Still "requested" or "confirmed" after its time passed: nobody closed it.
+    const lapsed = !open && (v.status === "requested" || v.status === "confirmed");
     return (
       <li key={String(v._id)} className="p-4 sm:p-5">
         <div className="flex gap-4">
@@ -82,8 +89,10 @@ export default async function ViewingsPage() {
           </Link>
           <div className="min-w-0 flex-1">
             <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
-              <StatusDot tone={TONE[v.status as ViewingStatus]}>
-                {v.status === "requested" && waitingOn(v) !== role ? "Waiting for reply" : v.status === "requested" ? "Your reply needed" : VIEWING_STATUS[v.status as ViewingStatus]}
+              <StatusDot tone={lapsed ? "neutral" : TONE[v.status as ViewingStatus]}>
+                {lapsed
+                  ? v.status === "confirmed" ? "Time passed" : "Not confirmed in time"
+                  : v.status === "requested" ? (waitingOn(v) === role ? "Your reply needed" : "Waiting for reply") : VIEWING_STATUS[v.status as ViewingStatus]}
               </StatusDot>
               {open && role === "tenant" && pos > 0 && (
                 <span className="num text-[13px] font-medium text-ink-700">
@@ -96,7 +105,7 @@ export default async function ViewingsPage() {
               {formatDateTime(v.startsAt)} – {formatTime(v.endsAt)}
             </div>
             <div className="truncate text-sm text-ink-600">
-              {l?.title ?? "Listing removed"} · {role === "landlord" ? `with ${other}` : `owner: ${other}`}
+              {l?.title ?? "Listing removed"} · {role === "landlord" ? `with ${other}` : `${handler}: ${other}`}
             </div>
             {profile && (
               <div className="mt-1.5">
@@ -109,7 +118,7 @@ export default async function ViewingsPage() {
             {(v.note || v.reply) && (
               <div className="mt-2 space-y-0.5 text-[13px] text-ink-600">
                 {v.note && <p>Tenant: “{v.note}”</p>}
-                {v.reply && <p>Owner: “{v.reply}”</p>}
+                {v.reply && <p>{v.agent ? "Agent" : "Owner"}: “{v.reply}”</p>}
               </div>
             )}
             <div className="mt-3 flex flex-wrap items-center gap-2">
@@ -117,7 +126,7 @@ export default async function ViewingsPage() {
                 id={String(v._id)}
                 listingId={String(v.listing)}
                 role={role}
-                status={open ? v.status : "closed"}
+                status={open ? v.status : lapsed && v.status === "confirmed" ? "ended" : "closed"}
                 waitingOn={waitingOn(v)}
                 started={v.startsAt <= now}
               />
@@ -144,8 +153,8 @@ export default async function ViewingsPage() {
       <PageHeader
         title="Viewings"
         subtitle={
-          mode === "landlord"
-            ? "Visits tenants have booked at your homes, and the hours you accept them. All times are Dhaka time."
+          handling
+            ? "Visits tenants have booked at homes you handle, and the hours you accept them. All times are Dhaka time."
             : "Visits you have booked. All times are Dhaka time."
         }
       />
@@ -153,16 +162,16 @@ export default async function ViewingsPage() {
       <div className={cn("mt-8 grid gap-10", myListings.length > 0 && "xl:grid-cols-[minmax(0,1fr)_360px]")}>
         <div className="min-w-0 space-y-10">
           {viewings.length === 0 && (
-            mode === "landlord" ? (
+            handling ? (
               <EmptyState
                 title="No viewings booked yet"
-                body="When a tenant books a visit to one of your homes, it appears here for you to confirm."
-                action={<ButtonLink href="/dashboard" variant="secondary">Go to dashboard</ButtonLink>}
+                body="When a tenant books a visit to one of your listings, it appears here for you to confirm."
+                action={<ButtonLink href={mode === "agent" ? "/agent" : "/dashboard"} variant="secondary">Go to dashboard</ButtonLink>}
               />
             ) : (
               <EmptyState
                 title="No viewings yet"
-                body="Open a home you like and choose “Book a visit” to pick a time that suits the owner."
+                body="Open a home you like and choose “Book a visit” to pick a time."
                 action={<ButtonLink href="/search" variant="secondary">Search homes</ButtonLink>}
               />
             )

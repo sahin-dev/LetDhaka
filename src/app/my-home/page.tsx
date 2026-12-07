@@ -1,13 +1,15 @@
 import type { Metadata } from "next";
 import Link from "next/link";
 import { ArrowUpRight, FileText, MessageSquare, Phone, Receipt } from "lucide-react";
+import { AgentCard } from "@/components/agent-card";
 import { PartyCard } from "@/components/party-card";
 import { TenancyActions } from "@/components/tenancy-actions";
 import { ButtonLink, EmptyState, Notice, PageHeader, StatusDot } from "@/components/ui";
+import { managingAgent } from "@/lib/agent-public";
 import { requireMode } from "@/lib/auth";
 import { TENANCY_STATUS, type TenancyStatus } from "@/lib/constants";
-import { formatBDT, formatLongDate } from "@/lib/format";
-import { Agreement, Listing, Review, Tenancy, type TenancyDoc } from "@/lib/models";
+import { formatBDT, formatLongDate, formatPhone } from "@/lib/format";
+import { Agreement, Listing, Review, Tenancy, User, type TenancyDoc } from "@/lib/models";
 import { partyProfiles } from "@/lib/people";
 import { addMonthsYmd, daysBetween, nextRentDue, todayYmd } from "@/lib/tenancy";
 
@@ -19,12 +21,16 @@ const short = (ymd: string) => new Date(`${ymd}T06:00:00Z`).toLocaleDateString("
 export default async function MyHomePage() {
   const user = await requireMode("tenant", "/my-home");
   const tenancies = await Tenancy.find({ tenant: user._id }).sort({ startDate: -1 }).limit(50).lean<TenancyDoc[]>();
-  const [listings, agreements, reviews, owners] = await Promise.all([
+  const [listings, agreements, reviews, owners, handled, ownerNumbers] = await Promise.all([
     Listing.find({ _id: { $in: tenancies.map((t) => t.listing) } }).select("title images area").lean(),
     Agreement.find({ _id: { $in: tenancies.map((t) => t.agreement) } }).select("number conversation terms.propertyAddress terms.landlordPhone terms.landlordName").lean(),
     Review.find({ reviewer: user._id, agreement: { $in: tenancies.map((t) => t.agreement) } }).select("agreement").lean(),
     partyProfiles(tenancies.map((t) => t.landlord), "landlord"),
+    Promise.all(tenancies.map(async (t) => [String(t._id), await managingAgent(t)] as const)),
+    // Once an agent stops managing a home, the tenant needs a direct way to reach the owner.
+    User.find({ _id: { $in: tenancies.filter((t) => t.agent).map((t) => t.landlord) } }).select("phone").lean(),
   ]);
+  const agentBy = new Map(handled);
   const lMap = new Map(listings.map((l) => [String(l._id), l]));
   const aMap = new Map(agreements.map((a) => [String(a._id), a]));
   const reviewed = new Set(reviews.map((r) => String(r.agreement)));
@@ -50,6 +56,9 @@ export default async function MyHomePage() {
         const l = lMap.get(String(t.listing));
         const a = aMap.get(String(t.agreement));
         const owner = owners.get(String(t.landlord));
+        const via = agentBy.get(String(t._id));
+        const number = ownerNumbers.find((u) => String(u._id) === String(t.landlord))?.phone;
+        const phone = t.agent ? (via?.current || !number ? "" : formatPhone(number)) : (a?.terms?.landlordPhone ?? "");
         const started = t.startDate <= today;
         const due = nextRentDue(t, today);
         const dueIn = daysBetween(today, due);
@@ -88,14 +97,14 @@ export default async function MyHomePage() {
                   <ButtonLink href={`/agreements/${t.agreement}`} variant="secondary" size="sm">
                     <FileText className="h-4 w-4" /> Signed agreement
                   </ButtonLink>
-                  {a?.conversation && (
+                  {a?.conversation && (!t.agent || via?.current) && (
                     <ButtonLink href={`/messages/${a.conversation}`} variant="secondary" size="sm">
-                      <MessageSquare className="h-4 w-4" /> Message owner
+                      <MessageSquare className="h-4 w-4" /> {t.agent ? "Message agent" : "Message owner"}
                     </ButtonLink>
                   )}
-                  {a?.terms?.landlordPhone && (
-                    <a href={`tel:${a.terms.landlordPhone.replace(/\D/g, "")}`} className="inline-flex h-8 items-center gap-2 rounded-lg px-3 text-[13px] font-medium text-ink-700 hover:bg-ink-100">
-                      <Phone className="h-4 w-4" /> {a.terms.landlordPhone}
+                  {phone && (
+                    <a href={`tel:${phone.replace(/\D/g, "")}`} className="inline-flex h-8 items-center gap-2 rounded-lg px-3 text-[13px] font-medium text-ink-700 hover:bg-ink-100">
+                      <Phone className="h-4 w-4" /> {phone}
                     </a>
                   )}
                 </div>
@@ -143,7 +152,10 @@ export default async function MyHomePage() {
                   </p>
                 )}
               </div>
-              {owner && <PartyCard profile={owner} role="landlord" />}
+              <div className="space-y-4">
+                {owner && <PartyCard profile={owner} role="landlord" />}
+                {via?.current && <AgentCard agent={via.agent} />}
+              </div>
             </div>
           </section>
         );

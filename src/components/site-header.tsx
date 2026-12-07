@@ -1,5 +1,5 @@
 import { cookies } from "next/headers";
-import { modeOf } from "@/lib/account-mode";
+import { memberModes, modeOf } from "@/lib/account-mode";
 import { getCurrentUser } from "@/lib/auth";
 import { Logo } from "./logo";
 import { HeaderNav, HeaderActions, ModePill } from "./header-client";
@@ -17,6 +17,7 @@ export async function SiteHeader() {
         name: user.name || "",
         phone: user.phone,
         mode: modeOf(user)!,
+        modes: memberModes(user),
       }
     : null;
 

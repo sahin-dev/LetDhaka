@@ -1,8 +1,10 @@
 import "server-only";
 import { Types } from "mongoose";
 import { tenancyEnd } from "./agreements";
-import { postEvent } from "./conversations";
+import { agreementEvent } from "./conversations";
 import { Agreement, Conversation, Counter, Listing, Message, Notification, Tenancy, Viewing, type AgreementDoc } from "./models";
+import { managerOf } from "./roles-on-record";
+import { createSettlement } from "./settlements";
 
 type Id = Types.ObjectId | string;
 
@@ -48,7 +50,6 @@ export async function markListingRented(listingId: Id, opts: { keepTenant?: Id |
   await listing.save();
 
   const keep = opts.keepTenant ? String(opts.keepTenant) : null;
-  const ownerActor = { id: listing.owner, role: "landlord" as const };
 
   const convos = await Conversation.find({ listing: listing._id });
   for (const c of convos) {
@@ -57,7 +58,7 @@ export async function markListingRented(listingId: Id, opts: { keepTenant?: Id |
       continue;
     }
     const body = "This home has now been rented. Thank you for your interest.";
-    await Message.create({ conversation: c._id, sender: listing.owner, body, kind: "system" });
+    await Message.create({ conversation: c._id, sender: managerOf(c), body, kind: "system" });
     c.lastMessage = body;
     c.lastMessageAt = new Date();
     c.unreadTenant += 1;
@@ -94,19 +95,15 @@ export async function markListingRented(listingId: Id, opts: { keepTenant?: Id |
     a.status = "cancelled";
     a.events.push({ at: new Date(), by: null, action: "cancelled", note: "The home was rented to someone else." });
     await a.save();
-    if (a.conversation && a.tenant) {
-      await postEvent(a.conversation, ownerActor, `Agreement ${a.number} was cancelled because the home has been rented.`, {
-        kind: "agreement",
-        title: "An agreement was cancelled",
-        link: `/agreements/${a._id}`,
-      });
-    }
+    await agreementEvent(a, null, `Agreement ${a.number} was cancelled because the home has been rented.`, "An agreement was cancelled");
   }
 }
 
 /** Called once both parties have signed: records the tenancy and takes the home off the market. */
-export async function startTenancy(a: Pick<AgreementDoc, "_id" | "listing" | "landlord" | "tenant" | "terms" | "number">) {
+export async function startTenancy(a: Pick<AgreementDoc, "_id" | "listing" | "landlord" | "tenant" | "agent" | "terms" | "number">) {
   const t = a.terms!;
+  // The agent's charge becomes due with the second signature (one per agreement, however often this runs).
+  await createSettlement(a);
   const existing = await Tenancy.findOne({ agreement: a._id });
   if (existing) return existing;
   const tenancy = await Tenancy.create({
@@ -114,6 +111,7 @@ export async function startTenancy(a: Pick<AgreementDoc, "_id" | "listing" | "la
     listing: a.listing,
     landlord: a.landlord,
     tenant: a.tenant!,
+    agent: a.agent ?? null,
     startDate: t.startDate,
     endDate: tenancyEnd({ startDate: t.startDate, termMonths: t.termMonths }),
     monthlyRent: t.monthlyRent,

@@ -38,7 +38,8 @@ export const POST = handler(async (req, ctx: RouteContext<"/api/tenancies/[id]">
   const actor = { id: user._id, role: role! };
   const other = role === "tenant" ? tenancy.landlord : tenancy.tenant;
   const tell = async (text: string, title: string, link: string) => {
-    if (agreement?.conversation) await postEvent(agreement.conversation, actor, text, { kind: "tenancy", title, link });
+    // With an agent the chat is the agent's, so the other party to the tenancy is told directly.
+    if (agreement?.conversation && !tenancy.agent) await postEvent(agreement.conversation, actor, text, { kind: "tenancy", title, link });
     else await Notification.create({ user: other, audience: role === "tenant" ? "landlord" : "tenant", kind: "tenancy", title, body: text, link });
   };
   const otherLink = role === "tenant" ? "/dashboard#tenancies" : "/my-home";

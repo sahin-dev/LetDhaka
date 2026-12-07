@@ -2,6 +2,12 @@ import mongoose, { Schema, type InferSchemaType, type Model, Types } from "mongo
 import {
   ADMIN_ACTIONS,
   ADMIN_TARGETS,
+  AGENT_APPLICATION_STATUS,
+  AGENT_STATUS,
+  AGENT_TYPES,
+  MANDATE_STATUS,
+  SETTLEMENT_PAYMENT_STATUS,
+  SETTLEMENT_STATUS,
   AGREEMENT_LOCKED,
   AGREEMENT_STATUS,
   ELIGIBILITY_KEYS,
@@ -24,16 +30,29 @@ function model<T>(name: string, schema: Schema<T>): Model<T> {
   return (mongoose.models[name] as Model<T>) ?? mongoose.model<T>(name, schema);
 }
 
+/* ---------------- Agent charge (used by agent profiles, listings, chats and settlements) ---------------- */
+const feeSchema = new Schema(
+  {
+    type: { type: String, enum: ["fixed", "percent"], required: true },
+    value: { type: Number, required: true, min: 0 },
+    payer: { type: String, enum: ["tenant", "owner", "split"], default: "tenant" },
+    tenantPortion: { type: Number, default: 50 },
+  },
+  { _id: false },
+);
+const fee = () => ({ type: feeSchema, default: null });
+
 /* ---------------- User ---------------- */
 const userSchema = new Schema(
   {
     phone: { type: String, required: true, unique: true },
     name: { type: String, default: "" },
-    roles: { type: [String], enum: ["tenant", "landlord", "admin"], default: ["tenant"] },
+    // "agent" is present only while ToLet Dhaka has the person approved as an agent (lib/agents.ts).
+    roles: { type: [String], enum: ["tenant", "landlord", "agent", "admin"], default: ["tenant"] },
     // The account the person is working in (lib/account-mode.ts). Admins ignore it: they are admin-only.
-    activeRole: { type: String, enum: ["tenant", "landlord"], default: "tenant" },
-    isAgent: { type: Boolean, default: false },
-    agencyName: { type: String, default: "" },
+    activeRole: { type: String, enum: ["tenant", "landlord", "agent"], default: "tenant" },
+    // Set when an owner declines an agent's request and asks not to receive any more.
+    agentRequestsBlocked: { type: Boolean, default: false },
     status: { type: String, enum: ["active", "suspended"], default: "active", index: true },
     // Why and by whom the account was suspended. A suspended user cannot sign in (lib/auth.ts).
     suspension: {
@@ -94,10 +113,23 @@ const otpSchema = new Schema(
 otpSchema.index({ createdAt: 1 }, { expireAfterSeconds: 3600 });
 export const Otp = model("Otp", otpSchema);
 
+/** Fixed-window request counters (see lib/rate-limit). Kept in the database so every server instance shares them. */
+const rateLimitSchema = new Schema({
+  key: { type: String, required: true, unique: true },
+  count: { type: Number, default: 0 },
+  expiresAt: { type: Date, required: true },
+});
+rateLimitSchema.index({ expiresAt: 1 }, { expireAfterSeconds: 0 });
+export const RateLimit = model("RateLimit", rateLimitSchema);
+
 /* ---------------- Listing ---------------- */
 const listingSchema = new Schema(
   {
+    // The person with the right to let the home. Where an agent manages it, `agent` is set and
+    // the agent handles everything day to day (lib/roles-on-record.ts).
     owner: { type: Schema.Types.ObjectId, ref: "User", required: true, index: true },
+    agent: { type: Schema.Types.ObjectId, ref: "User", default: null, index: true },
+    agentFee: fee(),
     status: { type: String, enum: Object.keys(LISTING_STATUS), default: "pending", index: true },
     title: { type: String, required: true, maxlength: 120 },
     description: { type: String, default: "", maxlength: 3000 },
@@ -152,7 +184,6 @@ const listingSchema = new Schema(
       callTo: { type: String, default: "21:00" },
       phone: { type: String, default: "" },
     },
-    isAgent: { type: Boolean, default: false },
 
     // When tenants can book visits. Times are Dhaka local time (UTC+6).
     viewing: {
@@ -168,8 +199,9 @@ const listingSchema = new Schema(
       reviewedBy: { type: Schema.Types.ObjectId, ref: "User", default: null },
       reviewedAt: { type: Date, default: null },
       // Set when ToLet Dhaka took the listing off the market. The owner cannot resume a held listing;
-      // editing it sends it back to the review queue. "suspension" holds lift when the owner is restored.
-      hold: { type: String, enum: ["admin", "suspension", null], default: null },
+      // editing it sends it back to the review queue. "suspension" holds lift when the account is restored,
+      // "agent" holds when the agent is restored or gets the area back; "mandate" means the owner said no.
+      hold: { type: String, enum: ["admin", "suspension", "agent", "mandate", null], default: null },
     },
 
     stats: {
@@ -200,7 +232,13 @@ const conversationSchema = new Schema(
   {
     listing: { type: Schema.Types.ObjectId, ref: "Listing", required: true },
     tenant: { type: Schema.Types.ObjectId, ref: "User", required: true, index: true },
+    // The legal owner. With an agent, the chat is between tenant and agent and the owner cannot read it.
     landlord: { type: Schema.Types.ObjectId, ref: "User", required: true, index: true },
+    agent: { type: Schema.Types.ObjectId, ref: "User", default: null, index: true },
+    // The charge the tenant was shown when they first got in touch. Later changes do not affect them.
+    feeQuote: fee(),
+    // The handler's private note about this lead.
+    note: { type: String, default: "", maxlength: 500 },
     status: { type: String, enum: Object.keys(LEAD_STATUS), default: "new" },
     leadForm: {
       householdType: { type: String, default: "" },
@@ -215,7 +253,8 @@ const conversationSchema = new Schema(
   },
   { timestamps: true },
 );
-conversationSchema.index({ listing: 1, tenant: 1 }, { unique: true });
+// One chat per tenant per listing per agent: a tenant who dealt with an agent gets a fresh chat if the owner takes over.
+conversationSchema.index({ listing: 1, tenant: 1, agent: 1 }, { unique: true });
 export const Conversation = model("Conversation", conversationSchema);
 
 const messageSchema = new Schema(
@@ -224,6 +263,8 @@ const messageSchema = new Schema(
     sender: { type: Schema.Types.ObjectId, ref: "User", required: true },
     body: { type: String, required: true, maxlength: 2000 },
     flagged: { type: Boolean, default: false },
+    // "contact": a phone number typed in a chat with an agent. Reviewed by admins, not shown as a warning.
+    flagReason: { type: String, enum: ["scam", "contact"], default: "scam" },
     // "system" messages record events (viewing booked, agreement signed) inside the chat.
     kind: { type: String, enum: ["text", "system"], default: "text" },
     // Admin decision on a flagged message: "cleared" (false alarm) or "confirmed" (the sender was suspended).
@@ -274,7 +315,7 @@ const notificationSchema = new Schema(
     body: { type: String, default: "" },
     link: { type: String, default: "" },
     // Which of the person's accounts it belongs to: shown only while they work in that account.
-    audience: { type: String, enum: ["tenant", "landlord", "any"], default: "any" },
+    audience: { type: String, enum: ["tenant", "landlord", "agent", "any"], default: "any" },
     readAt: { type: Date, default: null },
   },
   { timestamps: true },
@@ -288,6 +329,7 @@ const viewingSchema = new Schema(
     listing: { type: Schema.Types.ObjectId, ref: "Listing", required: true, index: true },
     tenant: { type: Schema.Types.ObjectId, ref: "User", required: true, index: true },
     landlord: { type: Schema.Types.ObjectId, ref: "User", required: true, index: true },
+    agent: { type: Schema.Types.ObjectId, ref: "User", default: null, index: true },
     conversation: { type: Schema.Types.ObjectId, ref: "Conversation", required: true },
     startsAt: { type: Date, required: true },
     endsAt: { type: Date, required: true },
@@ -337,11 +379,26 @@ const signatureSchema = new Schema(
   { _id: false },
 );
 
+/* The agent and charge, written into the agreement text itself so both signatures cover them. */
+const agreementAgentSchema = new Schema(
+  {
+    name: { type: String, required: true },
+    phone: { type: String, required: true },
+    feeType: { type: String, enum: ["fixed", "percent"], required: true },
+    feeValue: { type: Number, required: true },
+    payer: { type: String, enum: ["tenant", "owner", "split"], required: true },
+    tenantPortion: { type: Number, default: 50 },
+    capPercent: { type: Number, required: true },
+  },
+  { _id: false },
+);
+
 const agreementSchema = new Schema(
   {
     number: { type: String, required: true, unique: true },
     listing: { type: Schema.Types.ObjectId, ref: "Listing", required: true },
     landlord: { type: Schema.Types.ObjectId, ref: "User", required: true, index: true },
+    agent: { type: Schema.Types.ObjectId, ref: "User", default: null, index: true },
     // Empty while the owner prepares a draft in advance; required before sending.
     tenant: { type: Schema.Types.ObjectId, ref: "User", default: null, index: true },
     conversation: { type: Schema.Types.ObjectId, ref: "Conversation", default: null },
@@ -365,6 +422,7 @@ const agreementSchema = new Schema(
       occupants: { type: Number, default: null },
       clauses: { type: [String], default: [] },
       specialTerms: { type: String, default: "" },
+      agent: { type: agreementAgentSchema, default: undefined },
     },
     changeRequest: { note: { type: String, default: "" }, at: { type: Date, default: null } },
     contentHash: { type: String, default: "" }, // SHA-256 of the terms, fixed when the tenant accepts
@@ -394,7 +452,7 @@ const agreementSchema = new Schema(
  * Tamper protection, layer 1: once the tenant has accepted the text, the application cannot change it.
  * Layer 2 is the content hash + HMAC seal in lib/agreements.ts, which detects edits made outside the app.
  */
-const PROTECTED = ["terms", "contentHash", "seal", "signatures", "number", "listing", "landlord", "tenant"];
+const PROTECTED = ["terms", "contentHash", "seal", "signatures", "number", "listing", "landlord", "tenant", "agent"];
 agreementSchema.post("init", function () {
   this.$locals.lockedAtLoad = AGREEMENT_LOCKED.includes(this.status as never);
   this.$locals.executedAtLoad = this.status === "executed";
@@ -452,6 +510,7 @@ const tenancySchema = new Schema(
     listing: { type: Schema.Types.ObjectId, ref: "Listing", required: true, index: true },
     landlord: { type: Schema.Types.ObjectId, ref: "User", required: true, index: true },
     tenant: { type: Schema.Types.ObjectId, ref: "User", required: true, index: true },
+    agent: { type: Schema.Types.ObjectId, ref: "User", default: null },
     status: { type: String, enum: Object.keys(TENANCY_STATUS), default: "active", index: true },
     startDate: { type: String, required: true }, // YYYY-MM-DD
     endDate: { type: String, required: true }, // end of the fixed term
@@ -551,3 +610,128 @@ adminActionSchema.pre("save", function () {
 });
 export type AdminActionDoc = InferSchemaType<typeof adminActionSchema> & { _id: Types.ObjectId; createdAt: Date };
 export const AdminAction = model("AdminAction", adminActionSchema);
+
+/* ---------------- Agent application ---------------- */
+const agentApplicationSchema = new Schema(
+  {
+    user: { type: Schema.Types.ObjectId, ref: "User", required: true, index: true },
+    type: { type: String, enum: Object.keys(AGENT_TYPES), required: true },
+    displayName: { type: String, required: true, maxlength: 80 },
+    tradeLicenceNo: { type: String, default: "", maxlength: 60 },
+    documents: { type: [String], default: [] }, // private media ids
+    officeAddress: { type: String, default: "", maxlength: 200 },
+    areas: { type: [String], required: true },
+    experienceYears: { type: Number, default: 0 },
+    about: { type: String, default: "", maxlength: 1000 },
+    proposedFee: fee(),
+    acceptedCodeAt: { type: Date, required: true },
+    status: { type: String, enum: Object.keys(AGENT_APPLICATION_STATUS), default: "pending", index: true },
+    // True while the application can still change; one open application per person.
+    open: { type: Boolean, default: true },
+    submittedAt: { type: Date, default: Date.now },
+    reviewedBy: { type: Schema.Types.ObjectId, ref: "User", default: null },
+    reviewedAt: { type: Date, default: null },
+    note: { type: String, default: "" },
+  },
+  { timestamps: true, optimisticConcurrency: true },
+);
+agentApplicationSchema.index({ user: 1 }, { unique: true, partialFilterExpression: { open: true } });
+export type AgentApplicationDoc = InferSchemaType<typeof agentApplicationSchema> & { _id: Types.ObjectId; createdAt: Date };
+export const AgentApplication = model("AgentApplication", agentApplicationSchema);
+
+/* ---------------- Agent profile (created on approval) ---------------- */
+const agentProfileSchema = new Schema(
+  {
+    user: { type: Schema.Types.ObjectId, ref: "User", required: true, unique: true },
+    status: { type: String, enum: Object.keys(AGENT_STATUS), default: "active", index: true },
+    statusReason: { type: String, default: "" },
+    statusAt: { type: Date, default: null },
+    type: { type: String, enum: Object.keys(AGENT_TYPES), required: true },
+    displayName: { type: String, required: true, maxlength: 80 },
+    tradeLicenceNo: { type: String, default: "" },
+    areas: { type: [String], default: [], index: true },
+    areaRequest: { areas: { type: [String], default: [] }, note: { type: String, default: "" }, at: { type: Date, default: null } },
+    defaultFee: fee(),
+    officeAddress: { type: String, default: "", maxlength: 200 },
+    workingHours: { type: String, default: "", maxlength: 80 },
+    about: { type: String, default: "", maxlength: 1000 },
+    approvedAt: { type: Date, default: Date.now },
+  },
+  { timestamps: true },
+);
+export type AgentProfileDoc = InferSchemaType<typeof agentProfileSchema> & { _id: Types.ObjectId; createdAt: Date };
+export const AgentProfile = model("AgentProfile", agentProfileSchema);
+
+/* ---------------- Mandate (the owner's permission for an agent to let their home) ---------------- */
+const mandateSchema = new Schema(
+  {
+    listing: { type: Schema.Types.ObjectId, ref: "Listing", required: true, index: true },
+    agent: { type: Schema.Types.ObjectId, ref: "User", required: true, index: true },
+    owner: { type: Schema.Types.ObjectId, ref: "User", required: true, index: true },
+    ownerName: { type: String, required: true, maxlength: 80 }, // as the agent entered it
+    status: { type: String, enum: Object.keys(MANDATE_STATUS), default: "pending", index: true },
+    open: { type: Boolean, default: true }, // pending or active; one per listing
+    fee: fee(), // what the owner is asked to accept, or accepted
+    requestedAt: { type: [Date], default: [] }, // every SMS sent, for the daily limits
+    // Set the first time the owner confirms. A mandate that was never confirmed gives the owner nothing to take back.
+    confirmedAt: { type: Date, default: null },
+    confirmation: { phone: { type: String, default: "" }, ip: { type: String, default: "" }, userAgent: { type: String, default: "" } },
+    endedAt: { type: Date, default: null },
+    endedBy: { type: String, enum: ["owner", "agent", "admin", null], default: null },
+    reason: { type: String, default: "", maxlength: 500 },
+  },
+  { timestamps: true, optimisticConcurrency: true },
+);
+mandateSchema.index({ listing: 1 }, { unique: true, partialFilterExpression: { open: true } });
+export type MandateDoc = InferSchemaType<typeof mandateSchema> & { _id: Types.ObjectId; createdAt: Date };
+export const Mandate = model("Mandate", mandateSchema);
+
+/* ---------------- Settlement (the agent's charge on a signed agreement) ---------------- */
+const settlementPaymentSchema = new Schema({
+  payer: { type: String, enum: ["tenant", "owner"], required: true },
+  amount: { type: Number, required: true, min: 1 },
+  method: { type: String, enum: Object.keys(PAYMENT_METHODS), required: true },
+  reference: { type: String, default: "", maxlength: 60 },
+  paidOn: { type: String, required: true }, // YYYY-MM-DD
+  status: { type: String, enum: Object.keys(SETTLEMENT_PAYMENT_STATUS), default: "reported" },
+  receiptNo: { type: String, default: "" },
+  confirmedAt: { type: Date, default: null },
+});
+
+export type SettlementPayment = InferSchemaType<typeof settlementPaymentSchema> & { _id: Types.ObjectId };
+
+const settlementSchema = new Schema(
+  {
+    number: { type: String, required: true, unique: true },
+    agreement: { type: Schema.Types.ObjectId, ref: "Agreement", required: true, unique: true },
+    agreementNumber: { type: String, required: true },
+    listing: { type: Schema.Types.ObjectId, ref: "Listing", required: true },
+    agent: { type: Schema.Types.ObjectId, ref: "User", required: true, index: true },
+    owner: { type: Schema.Types.ObjectId, ref: "User", required: true, index: true },
+    tenant: { type: Schema.Types.ObjectId, ref: "User", required: true, index: true },
+    fee: fee(),
+    rentBasis: { type: Number, required: true },
+    amount: { type: Number, required: true },
+    shares: { tenant: { type: Number, default: 0 }, owner: { type: Number, default: 0 } },
+    platformShare: { type: Number, default: 0 },
+    status: { type: String, enum: Object.keys(SETTLEMENT_STATUS), default: "due", index: true },
+    payments: { type: [settlementPaymentSchema], default: [] },
+    dispute: {
+      by: { type: Schema.Types.ObjectId, ref: "User", default: null },
+      role: { type: String, enum: ["tenant", "landlord", "agent", null], default: null },
+      reason: { type: String, default: "", maxlength: 1000 },
+      at: { type: Date, default: null },
+      resolvedAt: { type: Date, default: null },
+      resolvedBy: { type: Schema.Types.ObjectId, ref: "User", default: null },
+      resolution: { type: String, default: "" },
+    },
+    events: { type: [{ at: { type: Date, required: true }, by: { type: Schema.Types.ObjectId, ref: "User", default: null }, text: { type: String, required: true }, _id: false }], default: [] },
+  },
+  { timestamps: true, optimisticConcurrency: true },
+);
+// Settlements are voided, never removed.
+settlementSchema.pre(["deleteOne", "deleteMany", "findOneAndDelete"], function () {
+  throw new Error("Settlements cannot be deleted.");
+});
+export type SettlementDoc = InferSchemaType<typeof settlementSchema> & { _id: Types.ObjectId; createdAt: Date; updatedAt: Date };
+export const Settlement = model("Settlement", settlementSchema);

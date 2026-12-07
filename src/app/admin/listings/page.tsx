@@ -7,7 +7,7 @@ import { requireAdmin } from "@/lib/auth";
 import { LISTING_STATUS, UNIT_TYPES, type ListingStatus, type UnitType } from "@/lib/constants";
 import { formatBDT, formatPhone, normalizePhone, timeAgo } from "@/lib/format";
 import { AREA_OPTIONS, type MongoQuery } from "@/lib/listings";
-import { Listing, Report, User } from "@/lib/models";
+import { AgentProfile, Listing, Report, User } from "@/lib/models";
 import { ListingModeration } from "../actions";
 import { AdminHeader, DataTable, FilterBar, Pager, td, th } from "../admin-ui";
 
@@ -20,7 +20,9 @@ const TONE: Record<ListingStatus, "brand" | "amber" | "red" | "neutral" | "blue"
   rented: "blue",
   expired: "neutral",
   rejected: "red",
+  awaiting_owner: "amber",
 };
+const HOLD: Record<string, string> = { suspension: "Account suspended", agent: "Agent paused", mandate: "No owner permission", admin: "Held" };
 const AREA_NAME = new Map(AREA_OPTIONS.map((a) => [a.value, a.label]));
 
 export default async function AdminListings({ searchParams }: { searchParams: AdminSearchParams }) {
@@ -40,7 +42,7 @@ export default async function AdminListings({ searchParams }: { searchParams: Ad
     if (isValidObjectId(q)) filter._id = q;
     else if (phone) {
       const owner = await User.findOne({ phone }).select("_id").lean();
-      filter.owner = owner?._id ?? null;
+      filter.$or = [{ owner: owner?._id ?? null }, ...(owner ? [{ agent: owner._id }] : [])];
     } else {
       const rx = new RegExp(escapeRegex(q), "i");
       filter.$or = [{ title: rx }, { buildingName: rx }, { road: rx }, { landmark: rx }];
@@ -48,9 +50,11 @@ export default async function AdminListings({ searchParams }: { searchParams: Ad
   }
 
   const [docs, total] = await Promise.all([
-    Listing.find(filter).sort({ updatedAt: -1 }).skip(skip).limit(limit).select("title type area rent status owner moderation.hold moderation.note updatedAt createdAt stats.leads").lean(),
+    Listing.find(filter).sort({ updatedAt: -1 }).skip(skip).limit(limit).select("title type area rent status owner agent moderation.hold moderation.note updatedAt createdAt stats.leads").lean(),
     Listing.countDocuments(filter),
   ]);
+  const agents = await AgentProfile.find({ user: { $in: docs.flatMap((d) => (d.agent ? [d.agent] : [])) } }).select("user displayName").lean();
+  const agentName = new Map(agents.map((a) => [String(a.user), a.displayName]));
   const [owners, openReports] = await Promise.all([
     User.find({ _id: { $in: docs.map((d) => d.owner) } }).select("name phone status").lean(),
     Report.aggregate<{ _id: unknown; n: number }>([{ $match: { listing: { $in: docs.map((d) => d._id) }, status: "open" } }, { $group: { _id: "$listing", n: { $sum: 1 } } }]),
@@ -64,7 +68,7 @@ export default async function AdminListings({ searchParams }: { searchParams: Ad
       <FilterBar
         action="/admin/listings"
         q={q}
-        placeholder="Title, road, owner phone or ID"
+        placeholder="Title, road, owner or agent phone, or ID"
         selects={[
           {
             name: "status",
@@ -109,6 +113,11 @@ export default async function AdminListings({ searchParams }: { searchParams: Ad
                   {owner ? formatPhone(owner.phone) : "?"}
                   {owner?.status === "suspended" && <span className="font-medium text-red-700"> · suspended</span>}
                 </div>
+                {d.agent && (
+                  <Link href={`/admin/agents?id=${d.agent}`} className="text-xs text-ink-600 hover:underline">
+                    Agent: {agentName.get(String(d.agent)) ?? "Unknown"}
+                  </Link>
+                )}
               </td>
               <td className={`${td} num text-right`}>{formatBDT(d.rent)}</td>
               <td className={td}>
@@ -116,7 +125,7 @@ export default async function AdminListings({ searchParams }: { searchParams: Ad
                 <div className="mt-1 flex flex-wrap gap-1">
                   {d.moderation?.hold && (
                     <Badge tone="red" className="whitespace-nowrap text-[11px]">
-                      {d.moderation.hold === "suspension" ? "Owner suspended" : "Held"}
+                      {HOLD[d.moderation.hold] ?? "Held"}
                     </Badge>
                   )}
                   {reports > 0 && (

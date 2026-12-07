@@ -10,7 +10,7 @@ export default function MessagesIndex() {
         <MessagesSquare className="h-7 w-7" />
       </span>
       <h2 className="mt-4 text-lg font-semibold text-ink-900">Select a conversation</h2>
-      <p className="mt-1 max-w-sm text-sm text-ink-500">Chats with owners and tenants appear here. Your phone number stays private unless you choose to share it.</p>
+      <p className="mt-1 max-w-sm text-sm text-ink-500">Your chats appear here. Your phone number stays private unless you choose to share it.</p>
     </div>
   );
 }

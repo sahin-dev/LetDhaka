@@ -23,15 +23,15 @@ const Terms = z.object({
   specialTerms: z.string().trim().max(3000),
 });
 
-/** Owner edits the draft. Allowed only before the tenant accepts it. */
+/** Whoever prepares the agreement edits the draft. Allowed only before the tenant accepts it. The agent's charge is not editable. */
 export const PATCH = handler(async (req, ctx: RouteContext<"/api/agreements/[id]">) => {
   const { id } = await ctx.params;
   const user = await authed();
-  const { a, role } = await loadAgreementFor(id, user);
-  if (role !== "landlord") fail(403, "Only the owner can edit the agreement.");
+  const { a, manages } = await loadAgreementFor(id, user);
+  if (!manages) fail(403, a.agent ? "Only the agent can edit this agreement." : "Only the owner can edit the agreement.");
   if (!["draft", "changes_requested"].includes(a.status)) fail(409, "Withdraw the agreement to edit it, or start a new one if it has been accepted.");
   const terms = await parseBody(req, z.object({ terms: Terms }));
-  a.set("terms", canonicalTerms(terms.terms));
+  a.set("terms", canonicalTerms({ ...terms.terms, ...(a.agent ? { landlordPhone: "", agent: a.terms?.agent } : {}) }));
   a.revision += 1;
   a.events.push({ at: new Date(), by: user._id, action: "edited", note: `Revision ${a.revision}` });
   await a.save();

@@ -5,7 +5,7 @@ import { computeSeal, draftTerms, hashTerms, tenancyEnd } from "./agreements";
 import { getArea } from "./areas";
 import { formatPhone } from "./format";
 import { computeQuality } from "./listings";
-import { Agreement, Conversation, Counter, Listing, Message, Notification, RentPayment, Report, Review, SavedSearch, Tenancy, User, Viewing } from "./models";
+import { Agreement, AgentProfile, Conversation, Counter, Listing, Mandate, Message, Notification, RentPayment, Report, Review, SavedSearch, Tenancy, User, Viewing } from "./models";
 
 export const DEMO = {
   admin: "+8801700000000",
@@ -47,7 +47,7 @@ const LANDLORDS = [
   { phone: "+8801711000004", name: "Kamal Hossain" },
   { phone: "+8801711000005", name: "Farzana Rahman" },
   { phone: "+8801711000006", name: "Shahana Begum" },
-  { phone: "+8801711000007", name: "Habib Properties", isAgent: true },
+  { phone: "+8801711000007", name: "Habib Mia" },
 ];
 
 type Spec = { type: UnitType; beds: number; baths: number; size: number; rent: [number, number]; elig: Eligibility[] };
@@ -118,7 +118,7 @@ export async function seed() {
   const landlords: (typeof admin)[] = [];
   for (const l of LANDLORDS) {
     landlords.push(
-      await User.create({ phone: l.phone, name: l.name, roles: ["tenant", "landlord"], activeRole: "landlord", isAgent: !!l.isAgent, agencyName: l.isAgent ? l.name : "" }),
+      await User.create({ phone: l.phone, name: l.name, roles: ["tenant", "landlord"], activeRole: "landlord" }),
     );
   }
   const tenant = await User.create({
@@ -210,7 +210,6 @@ export async function seed() {
       facilities,
       images: imageObjs,
       contact: { allowCall: r() < 0.8, callFrom: "10:00", callTo: "20:00", phone: owner.phone },
-      isAgent: owner.isAgent,
       moderation: { flags: i === 17 ? ["scam_words"] : i === 3 ? ["price_outlier"] : [], note: "", reviewedBy: null, reviewedAt: null },
       stats: { views: Math.floor(r() * 400), saves: Math.floor(r() * 30), leads: Math.floor(r() * 12), phoneReveals: 0 },
       qualityScore: computeQuality({ images: imageObjs, description, facilities, sizeSqft: s.size, road, buildingName } as never),
@@ -281,7 +280,67 @@ export async function seed() {
 
   await seedTrustDemo();
   await seedLifecycleDemo();
+  await seedAgentDemo();
   return { users: LANDLORDS.length + 2, listings: listings.length, admin: admin.phone };
+}
+
+/* ------------------------------------------------------------------ */
+/* An approved agent managing homes for two owners (development only)  */
+/* Runs once, also on databases seeded before agents existed.          */
+/* ------------------------------------------------------------------ */
+const AGENT_PHONE = "+8801711000007";
+const CLIENT_OWNERS = [
+  { phone: "+8801711000010", name: "Abdul Karim" },
+  { phone: "+8801711000011", name: "Rokeya Sultana" },
+];
+
+export async function seedAgentDemo() {
+  if (await AgentProfile.estimatedDocumentCount()) return;
+  const habib = await User.findOne({ phone: AGENT_PHONE });
+  if (!habib) return;
+  // Only homes nobody has contacted anyone about, so no existing chat or visit changes hands.
+  const candidates = await Listing.find({ owner: habib._id, status: "live", agent: null }).sort({ createdAt: 1 }).lean();
+  const homes: typeof candidates = [];
+  for (const l of candidates) {
+    if (homes.length === 4) break;
+    const used = (await Conversation.exists({ listing: l._id })) || (await Viewing.exists({ listing: l._id })) || (await Agreement.exists({ listing: l._id }));
+    if (!used) homes.push(l);
+  }
+  if (!homes.length) return;
+
+  const owners = await Promise.all(
+    CLIENT_OWNERS.map((o) =>
+      User.findOneAndUpdate(
+        { phone: o.phone },
+        { $setOnInsert: { phone: o.phone, name: o.name, roles: ["tenant", "landlord"], activeRole: "landlord", phoneVerifiedAt: new Date() } },
+        { upsert: true, returnDocument: "after" },
+      ),
+    ),
+  );
+  const approvedAt = new Date(Date.now() - 30 * 86_400_000);
+  const fee = { type: "percent" as const, value: 50, payer: "tenant" as const, tenantPortion: 50 };
+  habib.set("identity", { status: "verified", fullName: habib.name, dateOfBirth: "1985-03-11", nidLast4: "7730", documents: [], submittedAt: approvedAt, reviewedAt: approvedAt, note: "" });
+  habib.set({ roles: ["tenant", "landlord", "agent"], activeRole: "agent", phoneVerifiedAt: habib.phoneVerifiedAt ?? approvedAt });
+  await habib.save();
+  await AgentProfile.create({
+    user: habib._id,
+    type: "agency",
+    displayName: "Habib Properties",
+    tradeLicenceNo: "TRAD/DNCC/012345/2024",
+    areas: [...new Set(homes.map((h) => h.area))],
+    defaultFee: fee,
+    officeAddress: "House 12, Road 7, Dhanmondi, Dhaka",
+    workingHours: "Saturday to Thursday, 10 am to 7 pm",
+    about: "A family-run letting agency. We arrange visits, check tenants and prepare the agreement for owners who live away or have no time to do it.",
+    approvedAt,
+  });
+  for (const [i, home] of homes.entries()) {
+    const owner = owners[i % owners.length]!;
+    const confirmedAt = home.publishedAt ?? approvedAt;
+    await Listing.updateOne({ _id: home._id }, { $set: { owner: owner._id, agent: habib._id, agentFee: fee, "contact.phone": habib.phone } });
+    await Mandate.create({ listing: home._id, agent: habib._id, owner: owner._id, ownerName: owner.name, status: "active", open: true, fee, requestedAt: [confirmedAt], confirmedAt });
+  }
+  console.log(`[seed] Added a demo agent managing ${homes.length} homes.`);
 }
 
 /* ------------------------------------------------------------------ */

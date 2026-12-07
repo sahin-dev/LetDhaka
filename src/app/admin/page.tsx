@@ -1,6 +1,6 @@
 import type { Metadata } from "next";
 import Link from "next/link";
-import { AlertTriangle, ArrowRight, CheckCircle2, ClipboardCheck, Flag, IdCard, MessageSquareWarning } from "lucide-react";
+import { AlertTriangle, ArrowRight, CheckCircle2, ClipboardCheck, Flag, HandCoins, IdCard, MessageSquareWarning, UserCheck } from "lucide-react";
 import { cn } from "@/components/ui";
 import { adminQueues, type QueueStat } from "@/lib/admin";
 import { requireAdmin } from "@/lib/auth";
@@ -53,7 +53,7 @@ export default async function AdminOverview() {
   const status = new Map(byStatus.map((s) => [s._id, s.n]));
   const admins = new Map((await User.find({ _id: { $in: recent.map((r) => r.admin) } }).select("name phone").lean()).map((a) => [String(a._id), a.name || a.phone]));
   const weekBefore = (n: number) => `${n.toLocaleString("en-IN")} the week before`;
-  const totalOpen = queues.review.count + queues.reports.count + queues.identity.count + queues.messages.count;
+  const totalOpen = queues.review.count + queues.reports.count + queues.identity.count + queues.messages.count + queues.agents.count + queues.disputes.count;
 
   return (
     <>
@@ -61,11 +61,13 @@ export default async function AdminOverview() {
 
       <section className="mt-6">
         <h2 className="sr-only">Queues</h2>
-        <div className="grid grid-cols-2 gap-3 xl:grid-cols-4">
+        <div className="grid grid-cols-2 gap-3 xl:grid-cols-3">
           <QueueCard href="/admin/review" icon={ClipboardCheck} label="Listings to review" stat={queues.review} unit="listing" />
           <QueueCard href="/admin/reports" icon={Flag} label="Reported listings" stat={queues.reports} unit="listing" extra={queues.reports.scam ? `${queues.reports.scam} with scam reports` : undefined} />
           <QueueCard href="/admin/identity" icon={IdCard} label="ID checks" stat={queues.identity} unit="submission" />
           <QueueCard href="/admin/messages" icon={MessageSquareWarning} label="Flagged messages" stat={queues.messages} unit="message" />
+          <QueueCard href="/admin/agent-applications" icon={UserCheck} label="Agent applications" stat={queues.agents} unit="application" />
+          <QueueCard href="/admin/settlements" icon={HandCoins} label="Disputed agent charges" stat={queues.disputes} unit="dispute" />
         </div>
         {totalOpen === 0 && (
           <p className="mt-3 flex items-center gap-1.5 text-sm text-ink-500">

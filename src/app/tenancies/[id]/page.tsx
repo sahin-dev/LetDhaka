@@ -4,6 +4,7 @@ import { notFound } from "next/navigation";
 import { isValidObjectId } from "mongoose";
 import { ArrowLeft, FileText, MessageSquare } from "lucide-react";
 import { ButtonLink, Notice, SectionTitle, StatusDot, cn } from "@/components/ui";
+import { managingAgent } from "@/lib/agent-public";
 import { requireSide, requireUser } from "@/lib/auth";
 import { PAYMENT_METHODS, TENANCY_STATUS, type PaymentMethod, type TenancyStatus } from "@/lib/constants";
 import { formatBDT, formatDate } from "@/lib/format";
@@ -25,6 +26,9 @@ export default async function TenancyPage({ params }: { params: Promise<{ id: st
   const role = String(t.landlord) === String(user._id) ? "landlord" : String(t.tenant) === String(user._id) ? "tenant" : null;
   if (!role) notFound();
   requireSide(user, role, `/tenancies/${id}`);
+  // A chat the agent ran: the tenant may keep using it while the agent manages the home; the owner is not in it.
+  const via = await managingAgent(t);
+  const canMessage = !t.agent || (role === "tenant" && !!via?.current);
 
   const [listing, agreement, other, payments] = await Promise.all([
     Listing.findById(t.listing).select("title area").lean(),
@@ -88,9 +92,9 @@ export default async function TenancyPage({ params }: { params: Promise<{ id: st
           <ButtonLink href={`/agreements/${t.agreement}`} variant="secondary" size="sm">
             <FileText className="h-4 w-4" /> Agreement
           </ButtonLink>
-          {agreement?.conversation && (
+          {agreement?.conversation && canMessage && (
             <ButtonLink href={`/messages/${agreement.conversation}`} variant="secondary" size="sm">
-              <MessageSquare className="h-4 w-4" /> Message
+              <MessageSquare className="h-4 w-4" /> {t.agent ? "Message agent" : "Message"}
             </ButtonLink>
           )}
         </div>

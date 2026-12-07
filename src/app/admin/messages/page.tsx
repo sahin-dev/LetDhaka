@@ -1,6 +1,6 @@
 import type { Metadata } from "next";
 import Link from "next/link";
-import { EmptyState, Notice } from "@/components/ui";
+import { Badge, EmptyState, Notice } from "@/components/ui";
 import { FLAGGED_OPEN, pageOf, type AdminSearchParams } from "@/lib/admin";
 import { requireAdmin } from "@/lib/auth";
 import { ADMIN_SLA_HOURS, SCAM_PATTERNS } from "@/lib/constants";
@@ -34,14 +34,14 @@ export default async function FlaggedMessages({ searchParams }: { searchParams: 
   await requireAdmin();
   const { page, skip, limit } = pageOf(await searchParams);
   const [messages, total] = await Promise.all([
-    Message.find(FLAGGED_OPEN).sort({ createdAt: 1 }).skip(skip).limit(limit).select("conversation sender body createdAt").lean(),
+    Message.find(FLAGGED_OPEN).sort({ createdAt: 1 }).skip(skip).limit(limit).select("conversation sender body createdAt flagReason").lean(),
     Message.countDocuments(FLAGGED_OPEN),
   ]);
-  const convos = await Conversation.find({ _id: { $in: messages.map((m) => m.conversation) } }).select("listing tenant landlord").lean();
+  const convos = await Conversation.find({ _id: { $in: messages.map((m) => m.conversation) } }).select("listing tenant landlord agent").lean();
   const cMap = new Map(convos.map((c) => [String(c._id), c]));
   const [listings, people, priorFlags] = await Promise.all([
     Listing.find({ _id: { $in: convos.map((c) => c.listing) } }).select("title").lean(),
-    User.find({ _id: { $in: convos.flatMap((c) => [c.tenant, c.landlord]) } }).select("name phone status").lean(),
+    User.find({ _id: { $in: convos.flatMap((c) => [c.tenant, c.agent ?? c.landlord]) } }).select("name phone status").lean(),
     Message.aggregate<{ _id: unknown; n: number }>([
       { $match: { flagged: true, sender: { $in: messages.map((m) => m.sender) } } },
       { $group: { _id: "$sender", n: { $sum: 1 } } },
@@ -55,7 +55,7 @@ export default async function FlaggedMessages({ searchParams }: { searchParams: 
     <>
       <AdminHeader
         title="Flagged messages"
-        subtitle={`Chat messages that matched advance-fee scam wording, such as asking for bKash or a booking fee before a visit. The recipient already saw a warning. Target: ${ADMIN_SLA_HOURS.messages} hours.`}
+        subtitle={`Chat messages that matched advance-fee scam wording, such as asking for bKash or a booking fee before a visit (the recipient saw a warning), and phone numbers shared in chats with an agent (nobody was warned). Target: ${ADMIN_SLA_HOURS.messages} hours.`}
       />
       <Notice className="mt-5" tone="neutral">
         Only the flagged message is shown, not the rest of the conversation. Suspending the sender signs them out, pauses their listings and cancels their upcoming viewings.
@@ -67,8 +67,12 @@ export default async function FlaggedMessages({ searchParams }: { searchParams: 
           {messages.map((m) => {
             const c = cMap.get(String(m.conversation));
             const sender = pMap.get(String(m.sender));
-            const fromOwner = c && String(c.landlord) === String(m.sender);
-            const recipient = c ? pMap.get(String(fromOwner ? c.tenant : c.landlord)) : null;
+            // The other side of a chat is the agent where there is one, otherwise the owner.
+            const handler = c ? (c.agent ?? c.landlord) : null;
+            const fromHandler = !!handler && String(handler) === String(m.sender);
+            const recipient = c ? pMap.get(String(fromHandler ? c.tenant : handler)) : null;
+            const senderRole = !fromHandler ? "tenant" : c?.agent ? "agent" : "owner";
+            const contact = m.flagReason === "contact";
             const flags = flagCount.get(String(m.sender)) ?? 1;
             return (
               <li key={String(m._id)} className="card flex flex-col gap-5 p-5 lg:flex-row">
@@ -76,6 +80,7 @@ export default async function FlaggedMessages({ searchParams }: { searchParams: 
                   <div className="flex flex-wrap items-center gap-2 text-xs text-ink-500">
                     <Age since={m.createdAt} slaHours={ADMIN_SLA_HOURS.messages} />
                     <span>sent {timeAgo(m.createdAt)}</span>
+                    <Badge tone={contact ? "neutral" : "amber"}>{contact ? "Phone number in an agent chat" : "Scam wording"}</Badge>
                   </div>
                   <blockquote className="mt-3 whitespace-pre-wrap rounded-lg border-l-4 border-amber-300 bg-amber-50/50 px-4 py-3 text-[15px] leading-relaxed text-ink-900">
                     <Highlighted text={m.body} />
@@ -85,7 +90,7 @@ export default async function FlaggedMessages({ searchParams }: { searchParams: 
                     <Link href={`/admin/users/${m.sender}`} className="font-medium text-ink-900 hover:underline">
                       {sender?.name || "Unnamed"}
                     </Link>{" "}
-                    ({fromOwner ? "owner" : "tenant"}, {sender ? formatPhone(sender.phone) : "?"})
+                    ({senderRole}, {sender ? formatPhone(sender.phone) : "?"})
                     {sender?.status === "suspended" && <span className="font-medium text-red-700"> · already suspended</span>}
                     {flags > 1 && <span className="font-medium text-red-700"> · {flags} flagged messages in total</span>}
                     <br />

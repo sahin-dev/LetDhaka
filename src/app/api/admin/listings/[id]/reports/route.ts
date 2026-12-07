@@ -2,6 +2,7 @@ import { z } from "zod";
 import { authedAdmin, logAdmin } from "@/lib/admin";
 import { assertId, fail, handler, parseBody } from "@/lib/api";
 import { Listing, Notification, Report } from "@/lib/models";
+import { managerMode, managerOf } from "@/lib/roles-on-record";
 
 const Body = z.object({
   action: z.enum(["dismiss", "pause", "remove"]),
@@ -33,12 +34,12 @@ export const POST = handler(async (req, ctx: RouteContext<"/api/admin/listings/[
     listing.moderation.reviewedAt = new Date();
     await listing.save();
     await Notification.create({
-      user: listing.owner,
-      audience: "landlord",
+      user: managerOf(listing),
+      audience: managerMode(listing),
       kind: "listing_moderated",
       title: action === "pause" ? "Your listing was paused" : "Your listing was removed",
       body: `${listing.title}: ${reason}. Edit the listing to send it for review again, or contact support if this is a mistake.`,
-      link: `/dashboard/listings/${listing._id}/edit`,
+      link: `${listing.agent ? "/agent" : "/dashboard"}/listings/${listing._id}/edit`,
     });
   }
 
@@ -57,6 +58,6 @@ export const POST = handler(async (req, ctx: RouteContext<"/api/admin/listings/[
       link: "",
     });
   }
-  await logAdmin(admin, `report.${action}`, { type: "listing", id, subject: listing?.owner ?? null, label: listing?.title ?? "Deleted listing" }, note || `${open.length} report${open.length === 1 ? "" : "s"}`);
+  await logAdmin(admin, `report.${action}`, { type: "listing", id, subject: listing ? managerOf(listing) : null, label: listing?.title ?? "Deleted listing" }, note || `${open.length} report${open.length === 1 ? "" : "s"}`);
   return { ok: true, closed: open.length };
 });

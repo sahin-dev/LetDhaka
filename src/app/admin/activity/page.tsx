@@ -10,7 +10,7 @@ import { AdminHeader, DataTable, FilterBar, Pager, td, th } from "../admin-ui";
 
 export const metadata: Metadata = { title: "Activity log" };
 
-const GROUPS = { listing: "Listings", report: "Reports", identity: "National ID", user: "Accounts", message: "Messages", review: "Reviews" } as const;
+const GROUPS = { listing: "Listings", report: "Reports", identity: "National ID", user: "Accounts", message: "Messages", review: "Reviews", agent: "Agents", settlement: "Agent charges" } as const;
 
 export default async function ActivityLog({ searchParams }: { searchParams: AdminSearchParams }) {
   await requireAdmin();
@@ -29,6 +29,7 @@ export default async function ActivityLog({ searchParams }: { searchParams: Admi
   const targetHref = (r: (typeof rows)[number]) => {
     if (r.targetType === "listing") return `/listings/${r.target}`;
     if (r.targetType === "user") return `/admin/users/${r.target}`;
+    if (r.targetType === "settlement") return `/admin/settlements?id=${r.target}`;
     return r.subject ? `/admin/users/${r.subject}` : null;
   };
 
